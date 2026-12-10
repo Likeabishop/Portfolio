@@ -1,182 +1,133 @@
-import { useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { useCallback } from 'react';
+import { Link, useLocation, useParams } from 'react-router-dom';
+import { ApiError } from '../services/apiClient';
+import { LoadError, LoadingNote } from '../components/AsyncStatus';
 import JournalEmptyState from '../components/JournalEmptyState';
-import { getEntryById } from '../data/mockEntries';
+import { useAsyncData } from '../hooks/useAsyncData';
+import { useDraftEditor, type SaveState } from '../hooks/useDraftEditor';
+import { getEntry } from '../services/journalApi';
+import type { EntryType, JournalEntry } from '../utils/types/journal.types';
+import { ENTRY_TYPES, VISIBILITIES } from '../utils/types/journal.types';
 import { ENTRY_TYPE_LABELS, VISIBILITY_LABELS, countWords } from '../utils/format';
 import { journalPaths } from '../utils/paths';
-import { ENTRY_TYPES, VISIBILITIES, type EntryType, type JournalEntry, type Visibility } from '../utils/types/journal.types';
 
 const isEntryType = (value: string): value is EntryType => (ENTRY_TYPES as readonly string[]).includes(value);
+const timeFormatter = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' });
+const statusLabel = (state: SaveState): string => {
+  switch (state.kind) {
+    case 'idle': return '';
+    case 'unsaved': return 'Unsaved changes';
+    case 'saving': return 'Saving…';
+    case 'saved': return 'Saved ' + timeFormatter.format(state.at);
+    case 'error': return state.message;
+    case 'conflict': return 'This entry was changed elsewhere.';
+  }
+};
 
-/**
- * Writing surface. Everything here is local component state so the interface
- * can be exercised: nothing is saved, autosaved or published (M2 and M3).
- */
 const EditorSurface = ({ entry }: { entry?: JournalEntry }) => {
-  const [title, setTitle] = useState(entry?.title ?? '');
-  const [content, setContent] = useState(entry?.content ?? '');
-  const [entryType, setEntryType] = useState<EntryType>(entry?.entryType ?? 'REFLECTION');
-  const [visibility, setVisibility] = useState<Visibility>(entry?.visibility ?? 'PRIVATE');
-  const [tags, setTags] = useState(entry?.tags.join(', ') ?? '');
+  const { fields, update, saveState, saveNow } = useDraftEditor(entry, (id) => {
+    // Update the address without remounting the editor or interrupting the author's cursor.
+    window.history.replaceState(window.history.state, '', journalPaths.editEntry(id));
+  });
+  const words = countWords(fields.content);
+  const failed = saveState.kind === 'error';
+  const conflict = saveState.kind === 'conflict';
+  const busy = saveState.kind === 'saving';
 
-  const words = countWords(content);
-
-  return (
-    <div className="fr-editor">
-      <h1 className="sr-only">{entry ? 'Edit entry' : 'New entry'}</h1>
-      <div className="fr-chrome flex flex-wrap items-center justify-between gap-3 text-sm">
-        <Link to={journalPaths.manage} className="fr-link py-2 text-(color:--fr-muted)">
-          Back to dashboard
-        </Link>
-        <div className="flex items-center gap-3">
-          <span className="text-(color:--fr-muted)">Not saved</span>
-          <button
-            type="button"
-            disabled
-            className="rounded-md border border-(--fr-rule) px-3 py-1.5 text-(color:--fr-muted) opacity-60"
-          >
-            Save draft
-          </button>
-          <button
-            type="button"
-            disabled
-            className="rounded-md border border-(--fr-rule) px-3 py-1.5 text-(color:--fr-muted) opacity-60"
-          >
-            Publish
-          </button>
-        </div>
+  return <div className="fr-editor">
+    <h1 className="sr-only">{entry ? 'Edit entry' : 'New entry'}</h1>
+    <div className="fr-chrome flex flex-wrap items-center justify-between gap-3 text-sm">
+      <Link to={journalPaths.manage} className="fr-link py-2 text-(color:--fr-muted)">Back to dashboard</Link>
+      <div className="flex flex-wrap items-center gap-3">
+        <span role="status" aria-live="polite" className="text-(color:--fr-muted)">{statusLabel(saveState)}</span>
+        {failed && <button type="button" onClick={() => void saveNow()}
+          className="fr-link text-(color:--fr-accent)">Retry</button>}
+        <button type="button" onClick={() => void saveNow()} disabled={busy || conflict}
+          className="rounded-md border border-(--fr-rule) px-3 py-1.5 text-(color:--fr-ink) hover:bg-(--fr-wash) disabled:opacity-60">
+          Save draft
+        </button>
+        <button type="button" disabled title="Publishing arrives in M3"
+          className="rounded-md border border-(--fr-rule) px-3 py-1.5 text-(color:--fr-muted) opacity-60">Publish</button>
       </div>
-
-      <p className="fr-chrome mt-2 text-right text-xs text-(color:--fr-muted)">
-        Saving arrives in M2 and publishing in M3. Nothing you write here is stored.
-      </p>
-
-      <div className="mt-10">
-        <label htmlFor="entry-title" className="sr-only">
-          Title (optional)
-        </label>
-        <input
-          id="entry-title"
-          className="fr-title-input"
-          type="text"
-          placeholder="Untitled"
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          autoComplete="off"
-        />
-
-        <label htmlFor="entry-body" className="sr-only">
-          Entry
-        </label>
-        <textarea
-          id="entry-body"
-          className="fr-writing mt-6"
-          placeholder="Start with whatever is on your mind."
-          value={content}
-          onChange={(e) => setContent(e.target.value)}
-        />
-      </div>
-
-      <p className="fr-chrome mt-4 text-sm text-(color:--fr-muted)" aria-live="polite">
-        {words} {words === 1 ? 'word' : 'words'}
-      </p>
-
-      <details className="fr-chrome mt-12 border-t border-(--fr-rule) pt-4">
-        <summary className="cursor-pointer py-2 text-sm text-(color:--fr-muted)">Entry details</summary>
-
-        <div className="mt-6 grid gap-8 text-sm">
-          <div>
-            <label htmlFor="entry-type" className="mb-2 block text-(color:--fr-muted)">
-              Type
-            </label>
-            <select
-              id="entry-type"
-              className="fr-field sm:w-64"
-              value={entryType}
-              onChange={(e) => {
-                const next = e.target.value;
-                if (isEntryType(next)) setEntryType(next);
-              }}
-            >
-              {ENTRY_TYPES.map((t) => (
-                <option key={t} value={t}>
-                  {ENTRY_TYPE_LABELS[t]}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <fieldset>
-            <legend className="mb-2 text-(color:--fr-muted)">Who can read it</legend>
-            <div className="grid gap-3">
-              {VISIBILITIES.map((v) => (
-                <label key={v} className="flex items-start gap-3">
-                  <input
-                    type="radio"
-                    name="visibility"
-                    value={v}
-                    checked={visibility === v}
-                    onChange={() => setVisibility(v)}
-                    className="mt-1 accent-(--fr-accent)"
-                  />
-                  <span>
-                    {VISIBILITY_LABELS[v].label}
-                    <span className="block text-(color:--fr-muted)">{VISIBILITY_LABELS[v].hint}</span>
-                  </span>
-                </label>
-              ))}
-            </div>
-          </fieldset>
-
-          <div>
-            <label htmlFor="entry-tags" className="mb-2 block text-(color:--fr-muted)">
-              Tags (optional, separated by commas)
-            </label>
-            <input
-              id="entry-tags"
-              className="fr-field"
-              type="text"
-              value={tags}
-              onChange={(e) => setTags(e.target.value)}
-              autoComplete="off"
-            />
-          </div>
-
-          <div>
-            <p className="mb-2 text-(color:--fr-muted)">Attachments</p>
-            <div className="flex flex-wrap gap-3">
-              <button type="button" disabled className="rounded-md border border-(--fr-rule) px-3 py-1.5 opacity-60">
-                Add photo
-              </button>
-              <button type="button" disabled className="rounded-md border border-(--fr-rule) px-3 py-1.5 opacity-60">
-                Add audio recording
-              </button>
-            </div>
-            <p className="mt-2 text-(color:--fr-muted)">Attachments are not available yet.</p>
-          </div>
-        </div>
-      </details>
     </div>
-  );
+
+    {conflict && <p role="alert" className="mt-4 rounded-md border border-(--fr-rule) bg-(--fr-wash) px-4 py-3 text-sm">
+      Another tab or device saved a newer version. Autosave has stopped so nothing is overwritten.{' '}
+      <button type="button" onClick={() => window.location.reload()} className="fr-link text-(color:--fr-accent)">
+        Reload the latest version
+      </button>. Copy any unsaved text first.
+    </p>}
+    <p className="fr-chrome mt-2 text-right text-xs text-(color:--fr-muted)">
+      Drafts save automatically. Publishing arrives in M3.
+    </p>
+
+    <div className="mt-10">
+      <label htmlFor="entry-title" className="sr-only">Title (optional)</label>
+      <input id="entry-title" className="fr-title-input" type="text" placeholder="Untitled"
+        value={fields.title} onChange={(event) => update({ title: event.target.value })}
+        autoComplete="off" maxLength={200} />
+      <label htmlFor="entry-body" className="sr-only">Entry</label>
+      <textarea id="entry-body" className="fr-writing mt-6" placeholder="Start with whatever is on your mind."
+        value={fields.content} onChange={(event) => update({ content: event.target.value })} maxLength={200000} />
+    </div>
+
+    <p className="fr-chrome mt-4 text-sm text-(color:--fr-muted)">
+      {words} {words === 1 ? 'word' : 'words'}
+    </p>
+
+    <details className="fr-chrome mt-12 border-t border-(--fr-rule) pt-4">
+      <summary className="cursor-pointer py-2 text-sm text-(color:--fr-muted)">Entry details</summary>
+      <div className="mt-6 grid gap-8 text-sm">
+        <div>
+          <label htmlFor="entry-type" className="mb-2 block text-(color:--fr-muted)">Type</label>
+          <select id="entry-type" className="fr-field sm:w-64" value={fields.entryType}
+            onChange={(event) => { if (isEntryType(event.target.value)) update({ entryType: event.target.value }); }}>
+            {ENTRY_TYPES.map((entryType) => <option key={entryType} value={entryType}>{ENTRY_TYPE_LABELS[entryType]}</option>)}
+          </select>
+        </div>
+        <fieldset>
+          <legend className="mb-2 text-(color:--fr-muted)">Who can read it once published</legend>
+          <div className="grid gap-3">
+            {VISIBILITIES.map((visibility) => <label key={visibility} className="flex items-start gap-3">
+              <input type="radio" name="visibility" value={visibility} checked={fields.visibility === visibility}
+                onChange={() => update({ visibility })} className="mt-1 accent-(--fr-accent)" />
+              <span>{VISIBILITY_LABELS[visibility].label}
+                <span className="block text-(color:--fr-muted)">{VISIBILITY_LABELS[visibility].hint}</span>
+              </span>
+            </label>)}
+          </div>
+        </fieldset>
+        <div>
+          <label htmlFor="entry-tags" className="mb-2 block text-(color:--fr-muted)">Tags (optional, separated by commas, up to 10)</label>
+          <input id="entry-tags" className="fr-field" type="text" value={fields.tags}
+            onChange={(event) => update({ tags: event.target.value })} autoComplete="off" />
+        </div>
+        <div>
+          <p className="mb-2 text-(color:--fr-muted)">Attachments</p>
+          <div className="flex flex-wrap gap-3">
+            <button type="button" disabled className="rounded-md border border-(--fr-rule) px-3 py-1.5 opacity-60">Add photo</button>
+            <button type="button" disabled className="rounded-md border border-(--fr-rule) px-3 py-1.5 opacity-60">Add audio recording</button>
+          </div>
+          <p className="mt-2 text-(color:--fr-muted)">Attachments are not available yet.</p>
+        </div>
+      </div>
+    </details>
+  </div>;
 };
 
 const JournalEditor = () => {
   const { id } = useParams<{ id: string }>();
-  const entry = id ? getEntryById(id) : undefined;
+  const location = useLocation();
+  const load = useCallback(() => id ? getEntry(id) : Promise.resolve(undefined), [id]);
+  const { loading, data: entry, error, reload } = useAsyncData(load);
 
-  if (id && !entry) {
-    return (
-      <JournalEmptyState
-          heading="h1"
-        title="Entry not found"
-        description="There is no entry with that id in the mock data."
-        action={{ to: journalPaths.archive, label: 'Open the archive' }}
-      />
-    );
+  if (loading) return <LoadingNote label="Opening entry…" />;
+  if (error instanceof ApiError && (error.status === 404 || error.status === 400)) {
+    return <JournalEmptyState heading="h1" title="Entry not found"
+      description="There is no entry with that id." action={{ to: journalPaths.archive, label: 'Open the archive' }} />;
   }
-
-  // `key` resets local state when navigating between entries.
-  return <EditorSurface key={entry?.id ?? 'new'} entry={entry} />;
+  if (error !== undefined) return <LoadError error={error} onRetry={reload} />;
+  return <EditorSurface key={entry?.id ?? location.key} entry={entry} />;
 };
 
 export default JournalEditor;
