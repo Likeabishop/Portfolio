@@ -1,4 +1,4 @@
-import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Outlet } from 'react-router-dom';
 import Dashboard from './pages/Dashboard';
 import MainLayout from './Layout/MainLayout';
 import Hero from './pages/Hero';
@@ -8,12 +8,21 @@ import AboutMe from './pages/AboutMe';
 import Skills from './pages/Skills';
 import ContactMe from './pages/ContactMe';
 import ProjectCaseStudy from './pages/ProjectCaseStudy';
+import { journalRoutes } from './utils/routes';
+
+// Portfolio pages share MainLayout; the journal (/journal/*) has its own shell.
+const PortfolioShell = () => (
+  <MainLayout>
+    <Outlet />
+  </MainLayout>
+);
 
 const App = () => {
   return (
     <Router>
-      <MainLayout>
-        <Routes>
+      <Routes>
+        {journalRoutes}
+        <Route element={<PortfolioShell />}>
           <Route path="/" element={<Dashboard />} />
           <Route path="hero" element={<Hero />} />
           <Route path="stats" element={<Stats />} />
@@ -22,8 +31,10 @@ const App = () => {
           <Route path="contact" element={<ContactMe />} />
           <Route path="/projects" element={<Projects />} />
           <Route path="/projects/:slug" element={<ProjectCaseStudy />} />
-        </Routes>
-      </MainLayout>
+          {/* Unmatched paths keep rendering the portfolio shell, as before. */}
+          <Route path="*" element={null} />
+        </Route>
+      </Routes>
     </Router>
   );
 }

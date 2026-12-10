@@ -1,0 +1,26 @@
+import { Link } from 'react-router-dom';
+import { ENTRY_TYPE_LABELS, entryTitle, formatDate } from '../utils/format';
+import { journalPaths } from '../utils/paths';
+import type { JournalEntry } from '../utils/types/journal.types';
+
+/** Public list item for a published entry. The whole card is the tap target. */
+const JournalEntryCard = ({ entry }: { entry: JournalEntry }) => {
+  if (!entry.slug || !entry.publishedAt) return null;
+
+  return (
+    <article className="relative border-t border-(--fr-rule) py-8 first:border-t-0 first:pt-0">
+      <h2 className="fr-serif text-2xl leading-snug sm:text-[1.75rem]">
+        <Link to={journalPaths.entry(entry.slug)} className="fr-link after:absolute after:inset-0">
+          {entryTitle(entry)}
+        </Link>
+      </h2>
+      <p className="mt-2 max-w-prose leading-relaxed text-(color:--fr-muted)">{entry.excerpt}</p>
+      <p className="mt-3 flex flex-wrap gap-x-4 text-sm text-(color:--fr-muted)">
+        <span className="italic">{ENTRY_TYPE_LABELS[entry.entryType]}</span>
+        <time dateTime={entry.publishedAt}>{formatDate(entry.publishedAt)}</time>
+      </p>
+    </article>
+  );
+};
+
+export default JournalEntryCard;
