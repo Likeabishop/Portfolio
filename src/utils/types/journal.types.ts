@@ -1,13 +1,7 @@
 /**
- * Fragments (journal) domain types.
- *
- * Shaped to anticipate the Spring Boot backend (M2+). Enums are expressed as
- * `as const` arrays + union types because the project enables
- * `erasableSyntaxOnly`, which disallows TypeScript `enum`.
- *
- * Dates are ISO-8601 strings (what a JSON API will return), never Date objects.
+ * Fragments domain types. API dates are ISO-8601 strings.
+ * Literal unions are used instead of TypeScript enums for erasableSyntaxOnly.
  */
-
 export const ENTRY_TYPES = ['REFLECTION', 'OBSERVATION', 'IDEA', 'EXPERIENCE', 'ESSAY'] as const;
 export type EntryType = (typeof ENTRY_TYPES)[number];
 
@@ -24,26 +18,16 @@ export interface JournalMedia {
   id: string;
   kind: MediaKind;
   url: string;
-  /** Alternative text (images). Required for accessible published entries. */
   alt?: string;
   caption?: string;
-  /** Audio only. */
   durationSeconds?: number;
-  /** Image used as the entry's lead image. At most one per entry. */
   isFeatured?: boolean;
 }
 
 export interface JournalEntry {
   id: string;
-  /** Titles are optional: a fragment can be just a thought. */
   title: string | null;
-  /** Null until the entry is first published. */
   slug: string | null;
-  /**
-   * M1: plain text, paragraphs separated by a blank line.
-   * The real storage format (plain text, Markdown or structured blocks) is an
-   * open decision for M2 — see the M1 report.
-   */
   content: string;
   excerpt: string;
   entryType: EntryType;
@@ -51,15 +35,29 @@ export interface JournalEntry {
   status: EntryStatus;
   createdAt: string;
   updatedAt: string;
-  /** Null while the entry is a draft. */
   publishedAt: string | null;
   tags: string[];
   media: JournalMedia[];
+  /** Optimistic-locking counter returned by the API. */
+  version: number;
 }
 
-/** A published entry that is guaranteed to have a slug and publication date. */
 export type PublishedJournalEntry = JournalEntry & {
   status: 'PUBLISHED';
   slug: string;
   publishedAt: string;
 };
+
+export type JournalEntrySummary = Pick<
+  JournalEntry,
+  'id' | 'title' | 'slug' | 'excerpt' | 'entryType' | 'visibility' | 'status' |
+  'createdAt' | 'updatedAt' | 'publishedAt' | 'version'
+>;
+
+export interface EntryInput {
+  title: string | null;
+  content: string;
+  entryType: EntryType;
+  visibility: Visibility;
+  tags: string[];
+}
