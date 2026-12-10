@@ -1,0 +1,1348 @@
+From 3d7ab44a901a357aec732ec5ba55a27be5f9d2ec Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 10 Dec 2026 21:52:44 +0000
+Subject: [PATCH] feat(journal): Fragments M2 frontend - sign-in, API client,
+ autosaving draft editor
+
+Manage area now talks to fragments-api: sign-in, list/load, create/update drafts with
+optimistic locking, autosave (debounced, one request at a time, conflict stops saving).
+API base URL from VITE_FRAGMENTS_API_URL; workspace shows 'Backend not configured' when unset.
+Public pages still use mock data (M3).
+---
+ .env.example                                  |   1 +
+ .gitignore                                    |   5 +
+ .../journal/components/AsyncStatus.tsx        |  16 ++
+ .../journal/components/JournalEntryRow.tsx    |   4 +-
+ .../journal/components/ManageLayout.tsx       |  41 ++--
+ .../journal/components/RequireAuth.tsx        |  32 +++
+ src/features/journal/data/mockEntries.ts      |   7 +
+ src/features/journal/hooks/useAsyncData.ts    |  40 ++++
+ src/features/journal/hooks/useAuth.ts         |   7 +
+ src/features/journal/hooks/useDraftEditor.ts  | 215 ++++++++++++++++++
+ src/features/journal/pages/JournalArchive.tsx |  30 ++-
+ .../journal/pages/JournalDashboard.tsx        |  49 ++--
+ src/features/journal/pages/JournalEditor.tsx  | 127 ++++++++---
+ src/features/journal/pages/JournalLogin.tsx   | 110 +++++++++
+ src/features/journal/routes.tsx               |  15 +-
+ src/features/journal/services/apiClient.ts    |  74 ++++++
+ src/features/journal/services/authStore.ts    |  65 ++++++
+ src/features/journal/services/journalApi.ts   |  50 ++++
+ src/features/journal/types/journal.types.ts   |  27 +++
+ src/features/journal/utils/errors.ts          |   5 +
+ src/features/journal/utils/paths.ts           |   3 +-
+ 21 files changed, 829 insertions(+), 94 deletions(-)
+ create mode 100644 .env.example
+ create mode 100644 src/features/journal/components/AsyncStatus.tsx
+ create mode 100644 src/features/journal/components/RequireAuth.tsx
+ create mode 100644 src/features/journal/hooks/useAsyncData.ts
+ create mode 100644 src/features/journal/hooks/useAuth.ts
+ create mode 100644 src/features/journal/hooks/useDraftEditor.ts
+ create mode 100644 src/features/journal/pages/JournalLogin.tsx
+ create mode 100644 src/features/journal/services/apiClient.ts
+ create mode 100644 src/features/journal/services/authStore.ts
+ create mode 100644 src/features/journal/services/journalApi.ts
+ create mode 100644 src/features/journal/utils/errors.ts
+
+diff --git a/.env.example b/.env.example
+new file mode 100644
+index 0000000..c5a9a84
+--- /dev/null
++++ b/.env.example
+@@ -0,0 +1 @@
++VITE_FRAGMENTS_API_URL=http://localhost:8080
+diff --git a/.gitignore b/.gitignore
+index a547bf3..fff2dc6 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -22,3 +22,8 @@ dist-ssr
+ *.njsproj
+ *.sln
+ *.sw?
++
++# Local environment (keep .env.example tracked)
++.env
++.env.*
++!.env.example
+diff --git a/src/features/journal/components/AsyncStatus.tsx b/src/features/journal/components/AsyncStatus.tsx
+new file mode 100644
+index 0000000..c206d7f
+--- /dev/null
++++ b/src/features/journal/components/AsyncStatus.tsx
+@@ -0,0 +1,16 @@
++import { errorMessage } from '../utils/errors';
++
++export const LoadingNote = ({ label = 'Loading…' }: { label?: string }) => (
++  <p role="status" className="py-10 text-(color:--fr-muted)">
++    {label}
++  </p>
++);
++
++export const LoadError = ({ error, onRetry }: { error: unknown; onRetry: () => void }) => (
++  <div role="alert" className="py-10">
++    <p className="text-(color:--fr-ink)">{errorMessage(error)}</p>
++    <button type="button" onClick={onRetry} className="fr-link mt-3 text-(color:--fr-accent)">
++      Try again
++    </button>
++  </div>
++);
+diff --git a/src/features/journal/components/JournalEntryRow.tsx b/src/features/journal/components/JournalEntryRow.tsx
+index a2eda11..bf1b29a 100644
+--- a/src/features/journal/components/JournalEntryRow.tsx
++++ b/src/features/journal/components/JournalEntryRow.tsx
+@@ -1,11 +1,11 @@
+ import { Link } from 'react-router-dom';
+-import type { JournalEntry } from '../types/journal.types';
++import type { JournalEntrySummary } from '../types/journal.types';
+ import { ENTRY_TYPE_LABELS, VISIBILITY_LABELS, entryTitle, formatDate } from '../utils/format';
+ import { journalPaths } from '../utils/paths';
+ import StatusBadge from './StatusBadge';
+ 
+ /** Compact workspace row used by the dashboard and the archive. */
+-const JournalEntryRow = ({ entry }: { entry: JournalEntry }) => (
++const JournalEntryRow = ({ entry }: { entry: JournalEntrySummary }) => (
+   <li className="relative flex items-start justify-between gap-4 border-t border-(--fr-rule) py-4 first:border-t-0">
+     <div className="min-w-0">
+       <Link to={journalPaths.editEntry(entry.id)} className="fr-link fr-serif block truncate text-lg after:absolute after:inset-0">
+diff --git a/src/features/journal/components/ManageLayout.tsx b/src/features/journal/components/ManageLayout.tsx
+index 4ae96d8..db18196 100644
+--- a/src/features/journal/components/ManageLayout.tsx
++++ b/src/features/journal/components/ManageLayout.tsx
+@@ -1,26 +1,25 @@
+ import { Outlet } from 'react-router-dom';
++import { useAuth } from '../hooks/useAuth';
+ import JournalMeta from './JournalMeta';
+ 
+-/**
+- * Wraps every /journal/manage route.
+- *
+- * DEVELOPMENT SCAFFOLDING ONLY. There is no authentication in M1. This is a
+- * client-side route in a static site: anyone can open it, and hiding or
+- * redirecting it in the browser would not make it secure. Real access control
+- * must be enforced by the backend (M2+).
+- */
+-const ManageLayout = () => (
+-  <>
+-    <JournalMeta title="Journal workspace" noindex />
+-    <aside
+-      role="note"
+-      className="mb-10 rounded-md border border-(--fr-rule) bg-(--fr-wash) px-4 py-3 text-sm leading-relaxed text-(color:--fr-muted)"
+-    >
+-      <strong className="font-medium text-(color:--fr-ink)">Development scaffolding.</strong> This workspace has no
+-      sign-in and is not secure. It shows mock data, and nothing here is saved.
+-    </aside>
+-    <Outlet />
+-  </>
+-);
++/** Wraps every /journal/manage route: keeps it out of search indexes and offers sign-out. */
++const ManageLayout = () => {
++  const { signedIn, signOut } = useAuth();
++
++  return (
++    <>
++      <JournalMeta title="Journal workspace" noindex />
++      {signedIn && (
++        <div className="mb-10 flex items-center justify-between text-sm text-(color:--fr-muted)">
++          <span>Signed in</span>
++          <button type="button" onClick={signOut} className="fr-link py-1">
++            Sign out
++          </button>
++        </div>
++      )}
++      <Outlet />
++    </>
++  );
++};
+ 
+ export default ManageLayout;
+diff --git a/src/features/journal/components/RequireAuth.tsx b/src/features/journal/components/RequireAuth.tsx
+new file mode 100644
+index 0000000..b3c3f48
+--- /dev/null
++++ b/src/features/journal/components/RequireAuth.tsx
+@@ -0,0 +1,32 @@
++import { Navigate, Outlet, useLocation } from 'react-router-dom';
++import { useAuth } from '../hooks/useAuth';
++import { isApiConfigured } from '../services/apiClient';
++import { journalPaths } from '../utils/paths';
++import JournalEmptyState from './JournalEmptyState';
++
++/**
++ * Sends signed-out visitors to the sign-in page.
++ *
++ * This is a convenience, not security: it only decides what the browser shows. Every request to
++ * /api/manage/** is authenticated and authorised by the backend regardless of what happens here.
++ */
++const RequireAuth = () => {
++  const { signedIn } = useAuth();
++  const location = useLocation();
++
++  if (!isApiConfigured) {
++    return (
++      <JournalEmptyState
++        heading="h1"
++        title="Backend not configured"
++        description="Set VITE_FRAGMENTS_API_URL to the Fragments API address and rebuild to use the workspace."
++      />
++    );
++  }
++  if (!signedIn) {
++    return <Navigate to={journalPaths.login} replace state={{ from: location.pathname }} />;
++  }
++  return <Outlet />;
++};
++
++export default RequireAuth;
+diff --git a/src/features/journal/data/mockEntries.ts b/src/features/journal/data/mockEntries.ts
+index 027453e..a62b0b2 100644
+--- a/src/features/journal/data/mockEntries.ts
++++ b/src/features/journal/data/mockEntries.ts
+@@ -29,6 +29,7 @@ export const mockEntries: JournalEntry[] = [
+     updatedAt: '2026-11-12T08:05:00Z',
+     publishedAt: '2026-11-12T08:05:00Z',
+     tags: ['reading', 'attention'],
++    version: 0,
+     media: [],
+   },
+   {
+@@ -45,6 +46,7 @@ export const mockEntries: JournalEntry[] = [
+     updatedAt: '2026-10-28T06:30:00Z',
+     publishedAt: '2026-10-28T06:30:00Z',
+     tags: ['city', 'mornings'],
++    version: 0,
+     media: [],
+   },
+   {
+@@ -61,6 +63,7 @@ export const mockEntries: JournalEntry[] = [
+     updatedAt: '2026-10-03T07:45:00Z',
+     publishedAt: '2026-10-03T07:45:00Z',
+     tags: ['design', 'systems', 'ethics'],
++    version: 0,
+     media: [
+       {
+         id: 'mock-media-001',
+@@ -86,6 +89,7 @@ export const mockEntries: JournalEntry[] = [
+     updatedAt: '2026-09-21T09:00:00Z',
+     publishedAt: '2026-09-21T09:00:00Z',
+     tags: ['building'],
++    version: 0,
+     media: [],
+   },
+   {
+@@ -102,6 +106,7 @@ export const mockEntries: JournalEntry[] = [
+     updatedAt: '2026-08-15T07:10:00Z',
+     publishedAt: '2026-08-15T07:10:00Z',
+     tags: ['habits'],
++    version: 0,
+     media: [],
+   },
+   {
+@@ -118,6 +123,7 @@ export const mockEntries: JournalEntry[] = [
+     updatedAt: '2026-11-26T21:40:00Z',
+     publishedAt: null,
+     tags: ['ambition'],
++    version: 0,
+     media: [],
+   },
+   {
+@@ -133,6 +139,7 @@ export const mockEntries: JournalEntry[] = [
+     updatedAt: '2026-11-27T23:05:00Z',
+     publishedAt: null,
+     tags: [],
++    version: 0,
+     media: [],
+   },
+ ];
+diff --git a/src/features/journal/hooks/useAsyncData.ts b/src/features/journal/hooks/useAsyncData.ts
+new file mode 100644
+index 0000000..a199898
+--- /dev/null
++++ b/src/features/journal/hooks/useAsyncData.ts
+@@ -0,0 +1,40 @@
++import { useEffect, useState } from 'react';
++
++interface Settled<T> {
++  load: () => Promise<T>;
++  nonce: number;
++  data?: T;
++  error?: unknown;
++}
++
++/**
++ * Runs `load` when it changes (pass a stable function: module-level or useCallback) and exposes
++ * loading / data / error. Stale responses from a previous `load` are ignored.
++ */
++export function useAsyncData<T>(load: () => Promise<T>) {
++  const [nonce, setNonce] = useState(0);
++  const [settled, setSettled] = useState<Settled<T> | null>(null);
++
++  useEffect(() => {
++    let cancelled = false;
++    load().then(
++      (data) => {
++        if (!cancelled) setSettled({ load, nonce, data });
++      },
++      (error: unknown) => {
++        if (!cancelled) setSettled({ load, nonce, error });
++      },
++    );
++    return () => {
++      cancelled = true;
++    };
++  }, [load, nonce]);
++
++  const loading = settled === null || settled.load !== load || settled.nonce !== nonce;
++  return {
++    loading,
++    data: loading ? undefined : settled.data,
++    error: loading ? undefined : settled.error,
++    reload: () => setNonce((n) => n + 1),
++  };
++}
+diff --git a/src/features/journal/hooks/useAuth.ts b/src/features/journal/hooks/useAuth.ts
+new file mode 100644
+index 0000000..cd4f384
+--- /dev/null
++++ b/src/features/journal/hooks/useAuth.ts
+@@ -0,0 +1,7 @@
++import { useSyncExternalStore } from 'react';
++import { authStore } from '../services/authStore';
++
++export function useAuth() {
++  const token = useSyncExternalStore(authStore.subscribe, authStore.getToken, () => null);
++  return { signedIn: token !== null, signOut: authStore.signOut };
++}
+diff --git a/src/features/journal/hooks/useDraftEditor.ts b/src/features/journal/hooks/useDraftEditor.ts
+new file mode 100644
+index 0000000..1006281
+--- /dev/null
++++ b/src/features/journal/hooks/useDraftEditor.ts
+@@ -0,0 +1,215 @@
++import { useCallback, useEffect, useRef, useState } from 'react';
++import { ApiError } from '../services/apiClient';
++import { createEntry, updateEntry } from '../services/journalApi';
++import type { EntryInput, EntryType, JournalEntry, Visibility } from '../types/journal.types';
++
++/** Form state. Tags are kept as the raw comma-separated text the author is typing. */
++export interface DraftFields {
++  title: string;
++  content: string;
++  entryType: EntryType;
++  visibility: Visibility;
++  tags: string;
++}
++
++/** Only ever claims "saved" after the server has confirmed it. */
++export type SaveState =
++  | { kind: 'idle' }
++  | { kind: 'unsaved' }
++  | { kind: 'saving' }
++  | { kind: 'saved'; at: Date }
++  | { kind: 'error'; message: string }
++  | { kind: 'conflict' };
++
++const AUTOSAVE_DELAY_MS = 1500;
++const RETRY_DELAY_MS = 8000;
++// Mirrors the server's validation so a long tag list never turns into a 400.
++const MAX_TAGS = 10;
++const MAX_TAG_LENGTH = 40;
++
++const EMPTY_FIELDS: DraftFields = { title: '', content: '', entryType: 'REFLECTION', visibility: 'PRIVATE', tags: '' };
++
++export const fieldsFromEntry = (entry: JournalEntry): DraftFields => ({
++  title: entry.title ?? '',
++  content: entry.content,
++  entryType: entry.entryType,
++  visibility: entry.visibility,
++  tags: entry.tags.join(', '),
++});
++
++export const parseTags = (text: string): string[] =>
++  text
++    .split(',')
++    .map((tag) => tag.trim().slice(0, MAX_TAG_LENGTH))
++    .filter((tag) => tag !== '')
++    .slice(0, MAX_TAGS);
++
++const toInput = (fields: DraftFields): EntryInput => ({
++  title: fields.title.trim() === '' ? null : fields.title,
++  content: fields.content,
++  entryType: fields.entryType,
++  visibility: fields.visibility,
++  tags: parseTags(fields.tags),
++});
++
++/** What the server would store, used to detect real changes. */
++const snapshot = (fields: DraftFields): string => JSON.stringify(toInput(fields));
++
++const isBlank = (fields: DraftFields): boolean => fields.title.trim() === '' && fields.content.trim() === '';
++
++/**
++ * Autosave engine (plain class so timers and in-flight state live outside React renders).
++ *
++ * Rules: one request at a time; edits made during a request trigger a follow-up save; unchanged
++ * content is never sent; a new entry is created only once it has some text; a 409 stops autosave
++ * for good (the author must reload) so one tab can never silently overwrite another.
++ */
++class DraftSaver {
++  private id: string | null;
++  private version: number | null;
++  private lastSaved: string;
++  private latest: DraftFields;
++  private savedAt: Date | null = null;
++  private inFlight = false;
++  private stopped = false;
++  private timer: ReturnType<typeof setTimeout> | undefined;
++  private readonly emit: (state: SaveState) => void;
++  private readonly onCreated: (id: string) => void;
++
++  constructor(
++    initial: JournalEntry | undefined,
++    emit: (state: SaveState) => void,
++    onCreated: (id: string) => void,
++  ) {
++    this.emit = emit;
++    this.onCreated = onCreated;
++    this.id = initial?.id ?? null;
++    this.version = initial?.version ?? null;
++    this.latest = initial ? fieldsFromEntry(initial) : EMPTY_FIELDS;
++    this.lastSaved = snapshot(this.latest);
++  }
++
++  edit(fields: DraftFields): void {
++    this.latest = fields;
++    if (this.stopped) return;
++    this.emit({ kind: 'unsaved' });
++    this.schedule(AUTOSAVE_DELAY_MS);
++  }
++
++  /** Save now (button, retry, or unmount). */
++  flush(): Promise<void> {
++    this.clearTimer();
++    return this.save();
++  }
++
++  hasUnsavedChanges(): boolean {
++    return !this.stopped && snapshot(this.latest) !== this.lastSaved && !(this.id === null && isBlank(this.latest));
++  }
++
++  /** Called on unmount: don't lose the last few keystrokes. Safe to call more than once. */
++  dispose(): void {
++    this.clearTimer();
++    if (this.hasUnsavedChanges()) void this.save();
++  }
++
++  private schedule(delay: number): void {
++    this.clearTimer();
++    this.timer = setTimeout(() => void this.save(), delay);
++  }
++
++  private clearTimer(): void {
++    if (this.timer !== undefined) clearTimeout(this.timer);
++    this.timer = undefined;
++  }
++
++  private async save(): Promise<void> {
++    if (this.inFlight || this.stopped) return;
++    const sent = snapshot(this.latest);
++    if (sent === this.lastSaved || (this.id === null && isBlank(this.latest))) {
++      this.emit(this.savedAt ? { kind: 'saved', at: this.savedAt } : { kind: 'idle' });
++      return;
++    }
++
++    this.inFlight = true;
++    this.emit({ kind: 'saving' });
++    const input = toInput(this.latest);
++    try {
++      let entry: JournalEntry;
++      if (this.id === null || this.version === null) {
++        entry = await createEntry(input);
++        this.id = entry.id;
++        this.onCreated(entry.id);
++      } else {
++        entry = await updateEntry(this.id, input, this.version);
++      }
++      this.version = entry.version;
++      this.lastSaved = sent;
++      this.savedAt = new Date();
++      this.inFlight = false;
++      if (snapshot(this.latest) !== sent) {
++        this.emit({ kind: 'unsaved' });
++        this.schedule(AUTOSAVE_DELAY_MS);
++      } else {
++        this.emit({ kind: 'saved', at: this.savedAt });
++      }
++    } catch (error) {
++      this.inFlight = false;
++      this.handleFailure(error);
++    }
++  }
++
++  private handleFailure(error: unknown): void {
++    if (error instanceof ApiError && error.status === 409) {
++      this.stopped = true;
++      this.clearTimer();
++      this.emit({ kind: 'conflict' });
++      return;
++    }
++    if (error instanceof ApiError && error.status === 401) {
++      this.emit({
++        kind: 'error',
++        message: 'Your session has ended. Your text is still here: copy it, then sign in again.',
++      });
++      return;
++    }
++    const message = error instanceof ApiError ? error.message : 'Could not save.';
++    this.emit({ kind: 'error', message });
++    // Network trouble and server errors may pass; a rejected request (4xx) will not, so don't loop on it.
++    if (!(error instanceof ApiError) || error.status === 0 || error.status >= 500) {
++      this.schedule(RETRY_DELAY_MS);
++    }
++  }
++}
++
++export function useDraftEditor(initial: JournalEntry | undefined, onCreated: (id: string) => void) {
++  const [fields, setFields] = useState<DraftFields>(() => (initial ? fieldsFromEntry(initial) : EMPTY_FIELDS));
++  const [saveState, setSaveState] = useState<SaveState>({ kind: 'idle' });
++  const [saver] = useState(() => new DraftSaver(initial, setSaveState, onCreated));
++
++  useEffect(() => () => saver.dispose(), [saver]);
++
++  useEffect(() => {
++    const warn = (event: BeforeUnloadEvent) => {
++      if (saver.hasUnsavedChanges()) event.preventDefault();
++    };
++    window.addEventListener('beforeunload', warn);
++    return () => window.removeEventListener('beforeunload', warn);
++  }, [saver]);
++
++  // Latest fields live in a ref so the (impure) saver call happens in the event handler,
++  // not inside a state updater, which React may run twice.
++  const latest = useRef(fields);
++  const update = useCallback(
++    (patch: Partial<DraftFields>) => {
++      const next = { ...latest.current, ...patch };
++      latest.current = next;
++      setFields(next);
++      saver.edit(next);
++    },
++    [saver],
++  );
++
++  const saveNow = useCallback(() => saver.flush(), [saver]);
++
++  return { fields, update, saveState, saveNow };
++}
+diff --git a/src/features/journal/pages/JournalArchive.tsx b/src/features/journal/pages/JournalArchive.tsx
+index d9ff689..b3a1d9a 100644
+--- a/src/features/journal/pages/JournalArchive.tsx
++++ b/src/features/journal/pages/JournalArchive.tsx
+@@ -1,7 +1,9 @@
+-import { useState } from 'react';
++import { useCallback, useState } from 'react';
++import { LoadError, LoadingNote } from '../components/AsyncStatus';
+ import JournalEntryRow from '../components/JournalEntryRow';
+-import { getAllEntriesByUpdated } from '../data/mockEntries';
+-import type { EntryStatus, EntryType, JournalEntry } from '../types/journal.types';
++import { useAsyncData } from '../hooks/useAsyncData';
++import { listEntries } from '../services/journalApi';
++import type { EntryStatus, EntryType, JournalEntrySummary } from '../types/journal.types';
+ import { ENTRY_TYPES } from '../types/journal.types';
+ import { ENTRY_TYPE_LABELS, formatMonth } from '../utils/format';
+ 
+@@ -18,8 +20,10 @@ const isTypeFilter = (value: string): value is TypeFilter =>
+   value === 'ALL' || (ENTRY_TYPES as readonly string[]).includes(value);
+ 
+ /** Groups an already-sorted list by month, preserving order. */
+-const groupByMonth = (entries: JournalEntry[]): { month: string; entries: JournalEntry[] }[] => {
+-  const groups: { month: string; entries: JournalEntry[] }[] = [];
++const groupByMonth = (
++  entries: JournalEntrySummary[],
++): { month: string; entries: JournalEntrySummary[] }[] => {
++  const groups: { month: string; entries: JournalEntrySummary[] }[] = [];
+   for (const entry of entries) {
+     const month = formatMonth(entry.updatedAt);
+     const last = groups[groups.length - 1];
+@@ -33,9 +37,16 @@ const JournalArchive = () => {
+   const [status, setStatus] = useState<StatusFilter>('ALL');
+   const [type, setType] = useState<TypeFilter>('ALL');
+ 
+-  const visible = getAllEntriesByUpdated().filter(
+-    (e) => (status === 'ALL' || e.status === status) && (type === 'ALL' || e.entryType === type),
++  // Filtering happens on the server; the list reloads whenever a filter changes.
++  const load = useCallback(
++    () =>
++      listEntries({
++        status: status === 'ALL' ? undefined : status,
++        type: type === 'ALL' ? undefined : type,
++      }),
++    [status, type],
+   );
++  const { loading, data: visible, error, reload } = useAsyncData(load);
+ 
+   return (
+     <>
+@@ -80,7 +91,9 @@ const JournalArchive = () => {
+         </label>
+       </div>
+ 
+-      {visible.length === 0 ? (
++      {loading && <LoadingNote />}
++      {error !== undefined && <LoadError error={error} onRetry={reload} />}
++      {visible && visible.length === 0 ? (
+         <div className="py-16">
+           <h2 className="fr-serif text-2xl">No entries match</h2>
+           <button
+@@ -95,6 +108,7 @@ const JournalArchive = () => {
+           </button>
+         </div>
+       ) : (
++        visible &&
+         groupByMonth(visible).map((group) => (
+           <section key={group.month} aria-label={group.month} className="pt-8">
+             <h2 className="fr-serif text-xl text-(color:--fr-muted)">{group.month}</h2>
+diff --git a/src/features/journal/pages/JournalDashboard.tsx b/src/features/journal/pages/JournalDashboard.tsx
+index 1c2e47f..955ea89 100644
+--- a/src/features/journal/pages/JournalDashboard.tsx
++++ b/src/features/journal/pages/JournalDashboard.tsx
+@@ -1,23 +1,29 @@
+ import { Link } from 'react-router-dom';
++import { LoadError, LoadingNote } from '../components/AsyncStatus';
+ import JournalEmptyState from '../components/JournalEmptyState';
+ import JournalEntryRow from '../components/JournalEntryRow';
+-import { getAllEntriesByUpdated } from '../data/mockEntries';
++import { useAsyncData } from '../hooks/useAsyncData';
++import { listEntries } from '../services/journalApi';
+ import { journalPaths } from '../utils/paths';
+ 
+ const RECENT_COUNT = 4;
++const loadAll = () => listEntries();
+ 
+ const JournalDashboard = () => {
+-  const entries = getAllEntriesByUpdated();
+-  const published = entries.filter((e) => e.status === 'PUBLISHED').length;
+-  const drafts = entries.length - published;
++  const { loading, data: entries, error, reload } = useAsyncData(loadAll);
++
++  const published = entries?.filter((e) => e.status === 'PUBLISHED').length ?? 0;
++  const drafts = (entries?.length ?? 0) - published;
+ 
+   return (
+     <>
+       <section className="pb-12 pt-4">
+         <h1 className="fr-serif text-4xl tracking-tight sm:text-5xl">Welcome back.</h1>
+-        <p className="mt-4 text-(color:--fr-muted)">
+-          {published} published, {drafts} {drafts === 1 ? 'draft' : 'drafts'}.
+-        </p>
++        {entries && (
++          <p className="mt-4 text-(color:--fr-muted)">
++            {published} published, {drafts} {drafts === 1 ? 'draft' : 'drafts'}.
++          </p>
++        )}
+         <Link
+           to={journalPaths.newEntry}
+           className="mt-8 inline-block rounded-md bg-(--fr-ink) px-6 py-3 font-medium text-(color:--fr-paper) hover:opacity-90"
+@@ -36,19 +42,22 @@ const JournalDashboard = () => {
+           </Link>
+         </div>
+ 
+-        {entries.length === 0 ? (
+-          <JournalEmptyState
+-            title="A blank page"
+-            description="Your entries will appear here. Start with a single sentence."
+-            action={{ to: journalPaths.newEntry, label: 'Write the first entry' }}
+-          />
+-        ) : (
+-          <ul>
+-            {entries.slice(0, RECENT_COUNT).map((entry) => (
+-              <JournalEntryRow key={entry.id} entry={entry} />
+-            ))}
+-          </ul>
+-        )}
++        {loading && <LoadingNote />}
++        {error !== undefined && <LoadError error={error} onRetry={reload} />}
++        {entries &&
++          (entries.length === 0 ? (
++            <JournalEmptyState
++              title="A blank page"
++              description="Your entries will appear here. Start with a single sentence."
++              action={{ to: journalPaths.newEntry, label: 'Write the first entry' }}
++            />
++          ) : (
++            <ul>
++              {entries.slice(0, RECENT_COUNT).map((entry) => (
++                <JournalEntryRow key={entry.id} entry={entry} />
++              ))}
++            </ul>
++          ))}
+       </section>
+     </>
+   );
+diff --git a/src/features/journal/pages/JournalEditor.tsx b/src/features/journal/pages/JournalEditor.tsx
+index 67cd35d..4e7b7d1 100644
+--- a/src/features/journal/pages/JournalEditor.tsx
++++ b/src/features/journal/pages/JournalEditor.tsx
+@@ -1,46 +1,83 @@
+-import { useState } from 'react';
+-import { Link, useParams } from 'react-router-dom';
++import { useCallback } from 'react';
++import { Link, useLocation, useParams } from 'react-router-dom';
++import { LoadError, LoadingNote } from '../components/AsyncStatus';
+ import JournalEmptyState from '../components/JournalEmptyState';
+-import { getEntryById } from '../data/mockEntries';
+-import type { EntryType, JournalEntry, Visibility } from '../types/journal.types';
++import { useAsyncData } from '../hooks/useAsyncData';
++import { useDraftEditor, type SaveState } from '../hooks/useDraftEditor';
++import { ApiError } from '../services/apiClient';
++import { getEntry } from '../services/journalApi';
++import type { EntryType, JournalEntry } from '../types/journal.types';
+ import { ENTRY_TYPES, VISIBILITIES } from '../types/journal.types';
+ import { ENTRY_TYPE_LABELS, VISIBILITY_LABELS, countWords } from '../utils/format';
+ import { journalPaths } from '../utils/paths';
+ 
+ const isEntryType = (value: string): value is EntryType => (ENTRY_TYPES as readonly string[]).includes(value);
+ 
++const timeFormatter = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' });
++
++const statusLabel = (state: SaveState): string => {
++  switch (state.kind) {
++    case 'idle':
++      return '';
++    case 'unsaved':
++      return 'Unsaved changes';
++    case 'saving':
++      return 'Saving…';
++    case 'saved':
++      return `Saved ${timeFormatter.format(state.at)}`;
++    case 'error':
++      return state.message;
++    case 'conflict':
++      return 'This entry was changed elsewhere.';
++  }
++};
++
+ /**
+- * Writing surface. Everything here is local component state so the interface
+- * can be exercised: nothing is saved, autosaved or published (M2 and M3).
++ * Writing surface. The first save creates the draft; after that every change is saved
++ * automatically. The status text only says "Saved" once the server has confirmed it.
+  */
+ const EditorSurface = ({ entry }: { entry?: JournalEntry }) => {
+-  const [title, setTitle] = useState(entry?.title ?? '');
+-  const [content, setContent] = useState(entry?.content ?? '');
+-  const [entryType, setEntryType] = useState<EntryType>(entry?.entryType ?? 'REFLECTION');
+-  const [visibility, setVisibility] = useState<Visibility>(entry?.visibility ?? 'PRIVATE');
+-  const [tags, setTags] = useState(entry?.tags.join(', ') ?? '');
+-
+-  const words = countWords(content);
++  const { fields, update, saveState, saveNow } = useDraftEditor(entry, (id) => {
++    // Show the entry's own address without remounting the editor mid-sentence. React Router is
++    // deliberately not told: its own navigation would replace this component and lose focus.
++    window.history.replaceState(window.history.state, '', journalPaths.editEntry(id));
++  });
++
++  const words = countWords(fields.content);
++  const status = statusLabel(saveState);
++  const failed = saveState.kind === 'error';
++  const conflict = saveState.kind === 'conflict';
++  const busy = saveState.kind === 'saving';
+ 
+   return (
+     <div className="fr-editor">
+       <h1 className="sr-only">{entry ? 'Edit entry' : 'New entry'}</h1>
++
+       <div className="fr-chrome flex flex-wrap items-center justify-between gap-3 text-sm">
+         <Link to={journalPaths.manage} className="fr-link py-2 text-(color:--fr-muted)">
+           Back to dashboard
+         </Link>
+-        <div className="flex items-center gap-3">
+-          <span className="text-(color:--fr-muted)">Not saved</span>
++        <div className="flex flex-wrap items-center gap-3">
++          <span role="status" aria-live="polite" className="text-(color:--fr-muted)">
++            {status}
++          </span>
++          {failed && (
++            <button type="button" onClick={() => void saveNow()} className="fr-link text-(color:--fr-accent)">
++              Retry
++            </button>
++          )}
+           <button
+             type="button"
+-            disabled
+-            className="rounded-md border border-(--fr-rule) px-3 py-1.5 text-(color:--fr-muted) opacity-60"
++            onClick={() => void saveNow()}
++            disabled={busy || conflict}
++            className="rounded-md border border-(--fr-rule) px-3 py-1.5 text-(color:--fr-ink) hover:bg-(--fr-wash) disabled:opacity-60"
+           >
+             Save draft
+           </button>
+           <button
+             type="button"
+             disabled
++            title="Publishing arrives in M3"
+             className="rounded-md border border-(--fr-rule) px-3 py-1.5 text-(color:--fr-muted) opacity-60"
+           >
+             Publish
+@@ -48,8 +85,18 @@ const EditorSurface = ({ entry }: { entry?: JournalEntry }) => {
+         </div>
+       </div>
+ 
++      {conflict && (
++        <p role="alert" className="mt-4 rounded-md border border-(--fr-rule) bg-(--fr-wash) px-4 py-3 text-sm">
++          Another tab or device saved a newer version. Autosave has stopped so nothing is overwritten.{' '}
++          <button type="button" onClick={() => window.location.reload()} className="fr-link text-(color:--fr-accent)">
++            Reload the latest version
++          </button>
++          . Anything you typed since then is not saved, so copy it first if you need it.
++        </p>
++      )}
++
+       <p className="fr-chrome mt-2 text-right text-xs text-(color:--fr-muted)">
+-        Saving arrives in M2 and publishing in M3. Nothing you write here is stored.
++        Drafts save automatically. Publishing arrives in M3.
+       </p>
+ 
+       <div className="mt-10">
+@@ -61,9 +108,10 @@ const EditorSurface = ({ entry }: { entry?: JournalEntry }) => {
+           className="fr-title-input"
+           type="text"
+           placeholder="Untitled"
+-          value={title}
+-          onChange={(e) => setTitle(e.target.value)}
++          value={fields.title}
++          onChange={(e) => update({ title: e.target.value })}
+           autoComplete="off"
++          maxLength={200}
+         />
+ 
+         <label htmlFor="entry-body" className="sr-only">
+@@ -73,12 +121,13 @@ const EditorSurface = ({ entry }: { entry?: JournalEntry }) => {
+           id="entry-body"
+           className="fr-writing mt-6"
+           placeholder="Start with whatever is on your mind."
+-          value={content}
+-          onChange={(e) => setContent(e.target.value)}
++          value={fields.content}
++          onChange={(e) => update({ content: e.target.value })}
++          maxLength={200000}
+         />
+       </div>
+ 
+-      <p className="fr-chrome mt-4 text-sm text-(color:--fr-muted)" aria-live="polite">
++      <p className="fr-chrome mt-4 text-sm text-(color:--fr-muted)">
+         {words} {words === 1 ? 'word' : 'words'}
+       </p>
+ 
+@@ -93,10 +142,10 @@ const EditorSurface = ({ entry }: { entry?: JournalEntry }) => {
+             <select
+               id="entry-type"
+               className="fr-field sm:w-64"
+-              value={entryType}
++              value={fields.entryType}
+               onChange={(e) => {
+                 const next = e.target.value;
+-                if (isEntryType(next)) setEntryType(next);
++                if (isEntryType(next)) update({ entryType: next });
+               }}
+             >
+               {ENTRY_TYPES.map((t) => (
+@@ -108,7 +157,7 @@ const EditorSurface = ({ entry }: { entry?: JournalEntry }) => {
+           </div>
+ 
+           <fieldset>
+-            <legend className="mb-2 text-(color:--fr-muted)">Who can read it</legend>
++            <legend className="mb-2 text-(color:--fr-muted)">Who can read it once published</legend>
+             <div className="grid gap-3">
+               {VISIBILITIES.map((v) => (
+                 <label key={v} className="flex items-start gap-3">
+@@ -116,8 +165,8 @@ const EditorSurface = ({ entry }: { entry?: JournalEntry }) => {
+                     type="radio"
+                     name="visibility"
+                     value={v}
+-                    checked={visibility === v}
+-                    onChange={() => setVisibility(v)}
++                    checked={fields.visibility === v}
++                    onChange={() => update({ visibility: v })}
+                     className="mt-1 accent-(--fr-accent)"
+                   />
+                   <span>
+@@ -131,14 +180,14 @@ const EditorSurface = ({ entry }: { entry?: JournalEntry }) => {
+ 
+           <div>
+             <label htmlFor="entry-tags" className="mb-2 block text-(color:--fr-muted)">
+-              Tags (optional, separated by commas)
++              Tags (optional, separated by commas, up to 10)
+             </label>
+             <input
+               id="entry-tags"
+               className="fr-field"
+               type="text"
+-              value={tags}
+-              onChange={(e) => setTags(e.target.value)}
++              value={fields.tags}
++              onChange={(e) => update({ tags: e.target.value })}
+               autoComplete="off"
+             />
+           </div>
+@@ -163,21 +212,25 @@ const EditorSurface = ({ entry }: { entry?: JournalEntry }) => {
+ 
+ const JournalEditor = () => {
+   const { id } = useParams<{ id: string }>();
+-  const entry = id ? getEntryById(id) : undefined;
++  const location = useLocation();
++  const load = useCallback(() => (id ? getEntry(id) : Promise.resolve(undefined)), [id]);
++  const { loading, data: entry, error, reload } = useAsyncData(load);
+ 
+-  if (id && !entry) {
++  if (loading) return <LoadingNote label="Opening entry…" />;
++  if (error instanceof ApiError && (error.status === 404 || error.status === 400)) {
+     return (
+       <JournalEmptyState
+-          heading="h1"
++        heading="h1"
+         title="Entry not found"
+-        description="There is no entry with that id in the mock data."
++        description="There is no entry with that id."
+         action={{ to: journalPaths.archive, label: 'Open the archive' }}
+       />
+     );
+   }
++  if (error !== undefined) return <LoadError error={error} onRetry={reload} />;
+ 
+-  // `key` resets local state when navigating between entries.
+-  return <EditorSurface key={entry?.id ?? 'new'} entry={entry} />;
++  // A new entry is keyed by navigation, so choosing "New entry" always starts a blank page.
++  return <EditorSurface key={entry?.id ?? location.key} entry={entry} />;
+ };
+ 
+ export default JournalEditor;
+diff --git a/src/features/journal/pages/JournalLogin.tsx b/src/features/journal/pages/JournalLogin.tsx
+new file mode 100644
+index 0000000..a1dc13f
+--- /dev/null
++++ b/src/features/journal/pages/JournalLogin.tsx
+@@ -0,0 +1,110 @@
++import { useState, type SubmitEvent } from 'react';
++import { Navigate, useLocation, useNavigate } from 'react-router-dom';
++import JournalEmptyState from '../components/JournalEmptyState';
++import JournalMeta from '../components/JournalMeta';
++import { useAuth } from '../hooks/useAuth';
++import { ApiError, isApiConfigured } from '../services/apiClient';
++import { login } from '../services/journalApi';
++import { journalPaths } from '../utils/paths';
++
++/** Only follow redirects that stay inside the workspace. */
++const safeDestination = (from: unknown): string =>
++  typeof from === 'string' && from.startsWith('/journal/manage') && from !== journalPaths.login
++    ? from
++    : journalPaths.manage;
++
++const failureMessage = (error: unknown): string => {
++  if (error instanceof ApiError && error.status === 429) {
++    const wait = error.retryAfterSeconds ? ` Try again in about ${Math.ceil(error.retryAfterSeconds / 60)} min.` : '';
++    return `Too many attempts.${wait}`;
++  }
++  return error instanceof ApiError ? error.message : 'Could not sign in.';
++};
++
++const JournalLogin = () => {
++  const { signedIn } = useAuth();
++  const navigate = useNavigate();
++  const location = useLocation();
++  const destination = safeDestination((location.state as { from?: unknown } | null)?.from);
++
++  const [username, setUsername] = useState('');
++  const [password, setPassword] = useState('');
++  const [submitting, setSubmitting] = useState(false);
++  const [error, setError] = useState<string | null>(null);
++
++  if (!isApiConfigured) {
++    return (
++      <JournalEmptyState
++        heading="h1"
++        title="Backend not configured"
++        description="Set VITE_FRAGMENTS_API_URL to the Fragments API address and rebuild to use the workspace."
++      />
++    );
++  }
++  if (signedIn) return <Navigate to={destination} replace />;
++
++  const onSubmit = async (event: SubmitEvent<HTMLFormElement>) => {
++    event.preventDefault();
++    setSubmitting(true);
++    setError(null);
++    try {
++      await login(username, password);
++      navigate(destination, { replace: true });
++    } catch (e) {
++      setError(failureMessage(e));
++      setPassword('');
++      setSubmitting(false);
++    }
++  };
++
++  return (
++    <>
++      <JournalMeta title="Sign in" noindex />
++      <h1 className="fr-serif pb-8 pt-4 text-4xl tracking-tight">Sign in</h1>
++      <form onSubmit={onSubmit} className="grid max-w-sm gap-6 text-sm">
++        <div>
++          <label htmlFor="login-username" className="mb-2 block text-(color:--fr-muted)">
++            Username
++          </label>
++          <input
++            id="login-username"
++            className="fr-field"
++            type="text"
++            autoComplete="username"
++            required
++            value={username}
++            onChange={(e) => setUsername(e.target.value)}
++          />
++        </div>
++        <div>
++          <label htmlFor="login-password" className="mb-2 block text-(color:--fr-muted)">
++            Password
++          </label>
++          <input
++            id="login-password"
++            className="fr-field"
++            type="password"
++            autoComplete="current-password"
++            required
++            value={password}
++            onChange={(e) => setPassword(e.target.value)}
++          />
++        </div>
++        {error && (
++          <p role="alert" className="text-(color:--fr-ink)">
++            {error}
++          </p>
++        )}
++        <button
++          type="submit"
++          disabled={submitting}
++          className="w-fit rounded-md bg-(--fr-ink) px-6 py-3 font-medium text-(color:--fr-paper) hover:opacity-90 disabled:opacity-60"
++        >
++          {submitting ? 'Signing in…' : 'Sign in'}
++        </button>
++      </form>
++    </>
++  );
++};
++
++export default JournalLogin;
+diff --git a/src/features/journal/routes.tsx b/src/features/journal/routes.tsx
+index 7cb5308..115fb5e 100644
+--- a/src/features/journal/routes.tsx
++++ b/src/features/journal/routes.tsx
+@@ -12,6 +12,8 @@ import { Route } from 'react-router-dom';
+  */
+ const JournalLayout = lazy(() => import('./components/JournalLayout'));
+ const ManageLayout = lazy(() => import('./components/ManageLayout'));
++const RequireAuth = lazy(() => import('./components/RequireAuth'));
++const JournalLogin = lazy(() => import('./pages/JournalLogin'));
+ const JournalHome = lazy(() => import('./pages/JournalHome'));
+ const JournalEntryPage = lazy(() => import('./pages/JournalEntryPage'));
+ const JournalDashboard = lazy(() => import('./pages/JournalDashboard'));
+@@ -32,12 +34,15 @@ export const journalRoutes = (
+     <Route index element={<JournalHome />} />
+     <Route path=":slug" element={<JournalEntryPage />} />
+ 
+-    {/* Private workspace: DEVELOPMENT SCAFFOLDING, no authentication (see ManageLayout). */}
++    {/* Private workspace. RequireAuth only steers the UI; the API enforces access (see RequireAuth). */}
+     <Route path="manage" element={<ManageLayout />}>
+-      <Route index element={<JournalDashboard />} />
+-      <Route path="new" element={<JournalEditor />} />
+-      <Route path="archive" element={<JournalArchive />} />
+-      <Route path=":id" element={<JournalEditor />} />
++      <Route path="login" element={<JournalLogin />} />
++      <Route element={<RequireAuth />}>
++        <Route index element={<JournalDashboard />} />
++        <Route path="new" element={<JournalEditor />} />
++        <Route path="archive" element={<JournalArchive />} />
++        <Route path=":id" element={<JournalEditor />} />
++      </Route>
+     </Route>
+ 
+     <Route path="*" element={<JournalNotFound />} />
+diff --git a/src/features/journal/services/apiClient.ts b/src/features/journal/services/apiClient.ts
+new file mode 100644
+index 0000000..ae2f215
+--- /dev/null
++++ b/src/features/journal/services/apiClient.ts
+@@ -0,0 +1,74 @@
++import { authStore } from './authStore';
++
++/**
++ * Base URL of the Fragments API, set at build time (VITE_FRAGMENTS_API_URL). Never hardcoded.
++ * When unset, the workspace shows a "backend not configured" state instead of failing quietly.
++ */
++const rawBase: unknown = import.meta.env.VITE_FRAGMENTS_API_URL;
++export const API_BASE_URL: string | null =
++  typeof rawBase === 'string' && rawBase.trim() !== '' ? rawBase.trim().replace(/\/+$/, '') : null;
++export const isApiConfigured = API_BASE_URL !== null;
++
++export class ApiError extends Error {
++  readonly status: number;
++  readonly retryAfterSeconds: number | null;
++
++  /** status 0 means the server could not be reached at all. */
++  constructor(status: number, message: string, retryAfterSeconds: number | null = null) {
++    super(message);
++    this.name = 'ApiError';
++    this.status = status;
++    this.retryAfterSeconds = retryAfterSeconds;
++  }
++}
++
++interface RequestOptions {
++  method?: 'GET' | 'POST' | 'PUT';
++  body?: unknown;
++  /** Attach the bearer token. Default true; false only for sign-in. */
++  auth?: boolean;
++  /** Clear the stored token on 401. The editor turns this off so a mid-edit expiry never discards text. */
++  signOutOn401?: boolean;
++}
++
++const problemDetail = (problem: unknown): string | null =>
++  typeof problem === 'object' && problem !== null && typeof (problem as { detail?: unknown }).detail === 'string'
++    ? (problem as { detail: string }).detail
++    : null;
++
++/** Response bodies are trusted to match the declared type; there is no runtime schema validation. */
++export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
++  if (API_BASE_URL === null) throw new ApiError(0, 'The journal backend is not configured.');
++  const { method = 'GET', body, auth = true, signOutOn401 = true } = options;
++
++  const headers: Record<string, string> = { Accept: 'application/json' };
++  if (body !== undefined) headers['Content-Type'] = 'application/json';
++  if (auth) {
++    const token = authStore.getToken();
++    if (token === null) throw new ApiError(401, 'You are signed out.');
++    headers.Authorization = `Bearer ${token}`;
++  }
++
++  let response: Response;
++  try {
++    response = await fetch(`${API_BASE_URL}${path}`, {
++      method,
++      headers,
++      body: body === undefined ? undefined : JSON.stringify(body),
++    });
++  } catch {
++    throw new ApiError(0, 'Could not reach the server. Check your connection.');
++  }
++
++  if (response.ok) return (await response.json()) as T;
++
++  const problem: unknown = await response.json().catch(() => null);
++  if (response.status === 401 && auth && signOutOn401) authStore.signOut();
++
++  const retryHeader = Number(response.headers.get('Retry-After'));
++  throw new ApiError(
++    response.status,
++    problemDetail(problem) ?? `The server returned an error (${response.status}).`,
++    Number.isFinite(retryHeader) && retryHeader > 0 ? retryHeader : null,
++  );
++}
+diff --git a/src/features/journal/services/authStore.ts b/src/features/journal/services/authStore.ts
+new file mode 100644
+index 0000000..6b36fd2
+--- /dev/null
++++ b/src/features/journal/services/authStore.ts
+@@ -0,0 +1,65 @@
++/**
++ * Holds the sign-in token for this browser tab.
++ *
++ * sessionStorage (not localStorage): the token disappears when the tab closes, which limits how long
++ * a stolen token is useful. Trade-off: signing in again is needed in each new tab. This is a UX
++ * convenience only. The backend decides what a token may do.
++ */
++const STORAGE_KEY = 'fragments.auth';
++
++interface StoredAuth {
++  token: string;
++  expiresAt: string;
++}
++
++const listeners = new Set<() => void>();
++
++const isStoredAuth = (value: unknown): value is StoredAuth =>
++  typeof value === 'object' &&
++  value !== null &&
++  typeof (value as StoredAuth).token === 'string' &&
++  typeof (value as StoredAuth).expiresAt === 'string';
++
++const read = (): StoredAuth | null => {
++  try {
++    const raw = sessionStorage.getItem(STORAGE_KEY);
++    if (raw === null) return null;
++    const parsed: unknown = JSON.parse(raw);
++    if (!isStoredAuth(parsed)) return null;
++    return Date.parse(parsed.expiresAt) > Date.now() ? parsed : null;
++  } catch {
++    return null; // storage unavailable or corrupt: behave as signed out
++  }
++};
++
++const notify = () => listeners.forEach((listener) => listener());
++
++export const authStore = {
++  /** Returns the token, or null when signed out or expired. */
++  getToken: (): string | null => read()?.token ?? null,
++
++  subscribe: (listener: () => void): (() => void) => {
++    listeners.add(listener);
++    return () => {
++      listeners.delete(listener);
++    };
++  },
++
++  signIn: (token: string, expiresAt: string): void => {
++    try {
++      sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ token, expiresAt } satisfies StoredAuth));
++    } catch {
++      // Without storage the session cannot persist; the next read returns signed out.
++    }
++    notify();
++  },
++
++  signOut: (): void => {
++    try {
++      sessionStorage.removeItem(STORAGE_KEY);
++    } catch {
++      // nothing to clear
++    }
++    notify();
++  },
++};
+diff --git a/src/features/journal/services/journalApi.ts b/src/features/journal/services/journalApi.ts
+new file mode 100644
+index 0000000..832e06c
+--- /dev/null
++++ b/src/features/journal/services/journalApi.ts
+@@ -0,0 +1,50 @@
++import type {
++  EntryInput,
++  EntryStatus,
++  EntryType,
++  JournalEntry,
++  JournalEntrySummary,
++} from '../types/journal.types';
++import { apiRequest } from './apiClient';
++import { authStore } from './authStore';
++
++interface LoginResult {
++  accessToken: string;
++  tokenType: string;
++  expiresAt: string;
++}
++
++export async function login(username: string, password: string): Promise<void> {
++  const result = await apiRequest<LoginResult>('/api/auth/login', {
++    method: 'POST',
++    body: { username, password },
++    auth: false,
++  });
++  authStore.signIn(result.accessToken, result.expiresAt);
++}
++
++export interface EntryFilters {
++  status?: EntryStatus;
++  type?: EntryType;
++}
++
++export function listEntries(filters: EntryFilters = {}): Promise<JournalEntrySummary[]> {
++  const params = new URLSearchParams();
++  if (filters.status) params.set('status', filters.status);
++  if (filters.type) params.set('type', filters.type);
++  const query = params.toString();
++  return apiRequest<JournalEntrySummary[]>(`/api/manage/entries${query ? `?${query}` : ''}`);
++}
++
++export const getEntry = (id: string): Promise<JournalEntry> =>
++  apiRequest<JournalEntry>(`/api/manage/entries/${encodeURIComponent(id)}`);
++
++export const createEntry = (input: EntryInput): Promise<JournalEntry> =>
++  apiRequest<JournalEntry>('/api/manage/entries', { method: 'POST', body: input, signOutOn401: false });
++
++export const updateEntry = (id: string, input: EntryInput, version: number): Promise<JournalEntry> =>
++  apiRequest<JournalEntry>(`/api/manage/entries/${encodeURIComponent(id)}`, {
++    method: 'PUT',
++    body: { ...input, version },
++    signOutOn401: false,
++  });
+diff --git a/src/features/journal/types/journal.types.ts b/src/features/journal/types/journal.types.ts
+index 3352afd..f257c2f 100644
+--- a/src/features/journal/types/journal.types.ts
++++ b/src/features/journal/types/journal.types.ts
+@@ -55,6 +55,8 @@ export interface JournalEntry {
+   publishedAt: string | null;
+   tags: string[];
+   media: JournalMedia[];
++  /** Optimistic-locking counter. Send the last version you received when updating. */
++  version: number;
+ }
+ 
+ /** A published entry that is guaranteed to have a slug and publication date. */
+@@ -63,3 +65,28 @@ export type PublishedJournalEntry = JournalEntry & {
+   slug: string;
+   publishedAt: string;
+ };
++
++/** What list views need; the API returns this shape for entry lists (no content or tags). */
++export type JournalEntrySummary = Pick<
++  JournalEntry,
++  | 'id'
++  | 'title'
++  | 'slug'
++  | 'excerpt'
++  | 'entryType'
++  | 'visibility'
++  | 'status'
++  | 'createdAt'
++  | 'updatedAt'
++  | 'publishedAt'
++  | 'version'
++>;
++
++/** Author-editable fields, as sent to create or update a draft. */
++export interface EntryInput {
++  title: string | null;
++  content: string;
++  entryType: EntryType;
++  visibility: Visibility;
++  tags: string[];
++}
+diff --git a/src/features/journal/utils/errors.ts b/src/features/journal/utils/errors.ts
+new file mode 100644
+index 0000000..51261f8
+--- /dev/null
++++ b/src/features/journal/utils/errors.ts
+@@ -0,0 +1,5 @@
++import { ApiError } from '../services/apiClient';
++
++/** Author-facing text for any thrown value. */
++export const errorMessage = (error: unknown): string =>
++  error instanceof ApiError ? error.message : 'Something went wrong.';
+diff --git a/src/features/journal/utils/paths.ts b/src/features/journal/utils/paths.ts
+index 2af9f38..d50c881 100644
+--- a/src/features/journal/utils/paths.ts
++++ b/src/features/journal/utils/paths.ts
+@@ -6,6 +6,7 @@ export const journalPaths = {
+   newEntry: '/journal/manage/new',
+   editEntry: (id: string) => `/journal/manage/${id}`,
+   archive: '/journal/manage/archive',
++  login: '/journal/manage/login',
+ } as const;
+ 
+ /**
+@@ -14,4 +15,4 @@ export const journalPaths = {
+  * the static routes. React Router ranks static segments above dynamic ones, so
+  * existing routes keep working, but the backend (M2) must reject these values.
+  */
+-export const RESERVED_SEGMENTS = ['manage', 'new', 'archive'] as const;
++export const RESERVED_SEGMENTS = ['manage', 'new', 'archive', 'login'] as const;
+-- 
+2.43.0
+
