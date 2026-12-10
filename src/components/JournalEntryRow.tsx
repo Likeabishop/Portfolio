@@ -1,11 +1,10 @@
 import { Link } from 'react-router-dom';
 import { ENTRY_TYPE_LABELS, VISIBILITY_LABELS, entryTitle, formatDate } from '../utils/format';
 import { journalPaths } from '../utils/paths';
+import type { JournalEntrySummary } from '../utils/types/journal.types';
 import StatusBadge from './StatusBadge';
-import type { JournalEntry } from '../utils/types/journal.types';
 
-/** Compact workspace row used by the dashboard and the archive. */
-const JournalEntryRow = ({ entry }: { entry: JournalEntry }) => (
+const JournalEntryRow = ({ entry }: { entry: JournalEntrySummary }) => (
   <li className="relative flex items-start justify-between gap-4 border-t border-(--fr-rule) py-4 first:border-t-0">
     <div className="min-w-0">
       <Link to={journalPaths.editEntry(entry.id)} className="fr-link fr-serif block truncate text-lg after:absolute after:inset-0">

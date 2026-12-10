@@ -14,6 +14,7 @@ const MainLayout: React.FC<MainLayoutProps> = ({ children }) => {
     { path: 'skills', label: 'Skills' },
     { path: 'projects', label: 'Projects' },
     { path: 'contact', label: 'Contact' },
+    { path: '/journal', label: 'Journal' },
   ];
 
   const toggleMobileMenu = () => {

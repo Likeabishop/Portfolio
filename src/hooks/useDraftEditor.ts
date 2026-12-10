@@ -1,0 +1,203 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiError } from '../services/apiClient';
+import { createEntry, updateEntry } from '../services/journalApi';
+import type { EntryInput, EntryType, JournalEntry, Visibility } from '../utils/types/journal.types';
+
+export interface DraftFields {
+  title: string;
+  content: string;
+  entryType: EntryType;
+  visibility: Visibility;
+  tags: string;
+}
+
+export type SaveState =
+  | { kind: 'idle' }
+  | { kind: 'unsaved' }
+  | { kind: 'saving' }
+  | { kind: 'saved'; at: Date }
+  | { kind: 'error'; message: string }
+  | { kind: 'conflict' };
+
+const AUTOSAVE_DELAY_MS = 1500;
+const RETRY_DELAY_MS = 8000;
+const MAX_TAGS = 10;
+const MAX_TAG_LENGTH = 40;
+const EMPTY_FIELDS: DraftFields = {
+  title: '',
+  content: '',
+  entryType: 'REFLECTION',
+  visibility: 'PRIVATE',
+  tags: '',
+};
+
+export const fieldsFromEntry = (entry: JournalEntry): DraftFields => ({
+  title: entry.title ?? '',
+  content: entry.content,
+  entryType: entry.entryType,
+  visibility: entry.visibility,
+  tags: entry.tags.join(', '),
+});
+
+export const parseTags = (value: string): string[] =>
+  value.split(',').map((tag) => tag.trim().slice(0, MAX_TAG_LENGTH)).filter(Boolean).slice(0, MAX_TAGS);
+
+const toInput = (fields: DraftFields): EntryInput => ({
+  title: fields.title.trim() ? fields.title : null,
+  content: fields.content,
+  entryType: fields.entryType,
+  visibility: fields.visibility,
+  tags: parseTags(fields.tags),
+});
+const snapshot = (fields: DraftFields): string => JSON.stringify(toInput(fields));
+const isBlank = (fields: DraftFields): boolean => !fields.title.trim() && !fields.content.trim();
+
+/** Serializes writes and uses the server's version field to prevent lost updates. */
+class DraftSaver {
+  private id: string | null;
+  private version: number | null;
+  private lastSaved: string;
+  private latest: DraftFields;
+  private savedAt: Date | null = null;
+  private inFlight: Promise<void> | null = null;
+  private stopped = false;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(
+    initial: JournalEntry | undefined,
+    private readonly emit: (state: SaveState) => void,
+    private readonly onCreated: (id: string) => void,
+  ) {
+    this.id = initial?.id ?? null;
+    this.version = initial?.version ?? null;
+    this.latest = initial ? fieldsFromEntry(initial) : EMPTY_FIELDS;
+    this.lastSaved = snapshot(this.latest);
+  }
+
+  edit(fields: DraftFields): void {
+    this.latest = fields;
+    if (this.stopped) return;
+    this.emit({ kind: 'unsaved' });
+    this.schedule(AUTOSAVE_DELAY_MS);
+  }
+
+  async flush(): Promise<void> {
+    this.clearTimer();
+    if (this.inFlight) await this.inFlight;
+    if (this.hasUnsavedChanges()) await this.save();
+  }
+
+  hasUnsavedChanges(): boolean {
+    return !this.stopped && snapshot(this.latest) !== this.lastSaved &&
+      !(this.id === null && isBlank(this.latest));
+  }
+
+  dispose(): void {
+    this.clearTimer();
+    // Best effort only: browsers may terminate a page before this request completes.
+    if (this.hasUnsavedChanges()) void this.save();
+  }
+
+  private schedule(delay: number): void {
+    this.clearTimer();
+    this.timer = setTimeout(() => { void this.save(); }, delay);
+  }
+
+  private clearTimer(): void {
+    if (this.timer !== undefined) clearTimeout(this.timer);
+    this.timer = undefined;
+  }
+
+  private async save(): Promise<void> {
+    if (this.stopped) return;
+    if (this.inFlight) {
+      await this.inFlight;
+      if (this.hasUnsavedChanges()) await this.save();
+      return;
+    }
+
+    const sent = snapshot(this.latest);
+    if (sent === this.lastSaved || (this.id === null && isBlank(this.latest))) {
+      this.emit(this.savedAt ? { kind: 'saved', at: this.savedAt } : { kind: 'idle' });
+      return;
+    }
+
+    const input = toInput(this.latest);
+    this.emit({ kind: 'saving' });
+    const operation = (async () => {
+      try {
+        const entry = this.id === null || this.version === null
+          ? await createEntry(input)
+          : await updateEntry(this.id, input, this.version);
+        if (this.id === null) {
+          this.id = entry.id;
+          this.onCreated(entry.id);
+        }
+        this.version = entry.version;
+        this.lastSaved = sent;
+        this.savedAt = new Date();
+        if (snapshot(this.latest) !== sent) {
+          this.emit({ kind: 'unsaved' });
+          this.schedule(AUTOSAVE_DELAY_MS);
+        } else {
+          this.emit({ kind: 'saved', at: this.savedAt });
+        }
+      } catch (error) {
+        this.handleFailure(error);
+      }
+    })();
+    this.inFlight = operation;
+    try {
+      await operation;
+    } finally {
+      this.inFlight = null;
+    }
+  }
+
+  private handleFailure(error: unknown): void {
+    if (error instanceof ApiError && error.status === 409) {
+      this.stopped = true;
+      this.clearTimer();
+      this.emit({ kind: 'conflict' });
+      return;
+    }
+    if (error instanceof ApiError && error.status === 401) {
+      this.emit({
+        kind: 'error',
+        message: 'Your session has ended. Your text remains in this editor. Copy it before signing in again.',
+      });
+      return;
+    }
+    const message = error instanceof ApiError ? error.message : 'Could not save.';
+    this.emit({ kind: 'error', message });
+    if (!(error instanceof ApiError) || error.status === 0 || error.status >= 500) {
+      this.schedule(RETRY_DELAY_MS);
+    }
+  }
+}
+
+export function useDraftEditor(initial: JournalEntry | undefined, onCreated: (id: string) => void) {
+  const [fields, setFields] = useState<DraftFields>(() => initial ? fieldsFromEntry(initial) : EMPTY_FIELDS);
+  const [saveState, setSaveState] = useState<SaveState>({ kind: 'idle' });
+  const [saver] = useState(() => new DraftSaver(initial, setSaveState, onCreated));
+  const latest = useRef(fields);
+
+  useEffect(() => () => saver.dispose(), [saver]);
+  useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => {
+      if (saver.hasUnsavedChanges()) event.preventDefault();
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [saver]);
+
+  const update = useCallback((patch: Partial<DraftFields>) => {
+    const next = { ...latest.current, ...patch };
+    latest.current = next;
+    setFields(next);
+    saver.edit(next);
+  }, [saver]);
+
+  const saveNow = useCallback(() => saver.flush(), [saver]);
+  return { fields, update, saveState, saveNow };
+}
