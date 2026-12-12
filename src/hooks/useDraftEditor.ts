@@ -53,6 +53,8 @@ const snapshot = (fields: DraftFields): string => JSON.stringify(toInput(fields)
 const isBlank = (fields: DraftFields): boolean => !fields.title.trim() && !fields.content.trim();
 
 /** Serializes writes and uses the server's version field to prevent lost updates. */
+
+/** Serializes writes and uses the server's version field to prevent lost updates. */
 class DraftSaver {
   private id: string | null;
   private version: number | null;
@@ -63,16 +65,23 @@ class DraftSaver {
   private stopped = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
+  private readonly emit: (state: SaveState) => void;
+  private readonly onCreated: (id: string) => void;
+
   constructor(
     initial: JournalEntry | undefined,
-    private readonly emit: (state: SaveState) => void,
-    private readonly onCreated: (id: string) => void,
+    emit: (state: SaveState) => void,
+    onCreated: (id: string) => void,
   ) {
+    this.emit = emit;
+    this.onCreated = onCreated;
+
     this.id = initial?.id ?? null;
     this.version = initial?.version ?? null;
     this.latest = initial ? fieldsFromEntry(initial) : EMPTY_FIELDS;
     this.lastSaved = snapshot(this.latest);
   }
+
 
   edit(fields: DraftFields): void {
     this.latest = fields;

@@ -1,20 +1,31 @@
+
 import { authStore } from './authStore';
 
 const rawBase: unknown = import.meta.env.VITE_FRAGMENTS_API_URL;
+
 export const API_BASE_URL =
-  typeof rawBase === 'string' && rawBase.trim() !== '' ? rawBase.trim().replace(/\/+$/, '') : null;
+  typeof rawBase === 'string' && rawBase.trim() !== ''
+    ? rawBase.trim().replace(/\/+$/, '')
+    : null;
+
 export const isApiConfigured = API_BASE_URL !== null;
 
 export class ApiError extends Error {
+  readonly status: number;
+  readonly retryAfterSeconds: number | null;
+
   constructor(
-    readonly status: number,
+    status: number,
     message: string,
-    readonly retryAfterSeconds: number | null = null,
+    retryAfterSeconds: number | null = null,
   ) {
     super(message);
     this.name = 'ApiError';
+    this.status = status;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
+
 
 interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT';
