@@ -1,0 +1,1 @@
+import{a as t,j as e}from"./index-YP_5VQEO.js";import{u as o}from"./useAuth-B1d_TtIc.js";import{J as r}from"./JournalEmptyState-DSmYITys.js";const i=()=>(o(),t(),e.jsx(r,{heading:"h1",title:"Backend not configured",description:"Set VITE_FRAGMENTS_API_URL to the Fragments API address and rebuild to use the workspace."}));export{i as default};

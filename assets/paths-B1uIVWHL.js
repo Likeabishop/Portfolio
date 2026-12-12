@@ -1,0 +1,1 @@
+const n={home:"/journal",entry:a=>"/journal/"+a,manage:"/journal/manage",newEntry:"/journal/manage/new",editEntry:a=>"/journal/manage/"+a,archive:"/journal/manage/archive",login:"/journal/manage/login"};export{n as j};

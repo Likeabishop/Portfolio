@@ -1,0 +1,1 @@
+import{j as e,H as a}from"./index-YP_5VQEO.js";const l=({title:o,description:t,noindex:n=!1})=>e.jsxs(a,{children:[e.jsx("title",{children:`${o} | Karabo Tebeila`}),t&&e.jsx("meta",{name:"description",content:t}),n&&e.jsx("meta",{name:"robots",content:"noindex, nofollow"})]});export{l as J};
