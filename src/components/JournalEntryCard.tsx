@@ -1,10 +1,10 @@
 import { Link } from 'react-router-dom';
 import { ENTRY_TYPE_LABELS, entryTitle, formatDate } from '../utils/format';
 import { journalPaths } from '../utils/paths';
-import type { JournalEntry } from '../utils/types/journal.types';
+import type { JournalEntrySummary } from '../utils/types/journal.types';
 
 /** Public list item for a published entry. The whole card is the tap target. */
-const JournalEntryCard = ({ entry }: { entry: JournalEntry }) => {
+const JournalEntryCard = ({ entry }: { entry: JournalEntrySummary }) => {
   if (!entry.slug || !entry.publishedAt) return null;
 
   return (

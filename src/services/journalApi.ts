@@ -52,3 +52,49 @@ export const updateEntry = (id: string, input: EntryInput, version: number): Pro
     body: { ...input, version },
     signOutOn401: false,
   });
+
+
+/**
+ * Public journal API.
+ * These endpoints do not require authentication.
+ */
+
+export function listPublicEntries(): Promise<JournalEntrySummary[]> {
+  return apiRequest<JournalEntrySummary[]>('/api/public/entries', {
+    auth: false,
+  });
+}
+
+export function getPublicEntry(slug: string): Promise<JournalEntry> {
+  return apiRequest<JournalEntry>(
+    '/api/public/entries/' + encodeURIComponent(slug),
+    { auth: false },
+  );
+}
+
+/**
+ * Publishing lifecycle.
+ * These endpoints require the author's JWT.
+ */
+
+export function publishEntry(id: string, version: number): Promise<JournalEntry> {
+  return apiRequest<JournalEntry>(
+    '/api/manage/entries/' + encodeURIComponent(id) + '/publish',
+    {
+      method: 'POST',
+      body: { version },
+      signOutOn401: false,
+    },
+  );
+}
+
+export function unpublishEntry(id: string, version: number): Promise<JournalEntry> {
+  return apiRequest<JournalEntry>(
+    '/api/manage/entries/' + encodeURIComponent(id) + '/unpublish',
+    {
+      method: 'POST',
+      body: { version },
+      signOutOn401: false,
+    },
+  );
+}

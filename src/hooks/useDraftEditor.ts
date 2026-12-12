@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError } from '../services/apiClient';
-import { createEntry, updateEntry } from '../services/journalApi';
+import { createEntry, publishEntry, unpublishEntry, updateEntry } from '../services/journalApi';
 import type { EntryInput, EntryType, JournalEntry, Visibility } from '../utils/types/journal.types';
 
 export interface DraftFields {
@@ -51,6 +51,7 @@ const toInput = (fields: DraftFields): EntryInput => ({
 });
 const snapshot = (fields: DraftFields): string => JSON.stringify(toInput(fields));
 const isBlank = (fields: DraftFields): boolean => !fields.title.trim() && !fields.content.trim();
+
 
 /** Serializes writes and uses the server's version field to prevent lost updates. */
 
@@ -144,6 +145,7 @@ class DraftSaver {
         }
         this.version = entry.version;
         this.lastSaved = sent;
+        // Keep the editor's lifecycle state synchronised with the server.
         this.savedAt = new Date();
         if (snapshot(this.latest) !== sent) {
           this.emit({ kind: 'unsaved' });
@@ -183,15 +185,52 @@ class DraftSaver {
       this.schedule(RETRY_DELAY_MS);
     }
   }
+
+  async changeLifecycle(action: 'publish' | 'unpublish'): Promise<JournalEntry> {
+  await this.flush();
+
+  if (this.stopped) {
+    throw new Error('Resolve the version conflict before continuing.');
+  }
+
+  if (this.hasUnsavedChanges()) {
+    throw new Error('Your latest changes have not been saved.');
+  }
+
+  if (!this.id || this.version === null) {
+    throw new Error('Save the entry before publishing.');
+  }
+
+  const entry = action === 'publish'
+    ? await publishEntry(this.id, this.version)
+    : await unpublishEntry(this.id, this.version);
+
+  this.version = entry.version;
+  this.lastSaved = snapshot(this.latest);
+  this.savedAt = new Date();
+
+  this.emit({ kind: 'saved', at: this.savedAt });
+
+  return entry;
+}
 }
 
-export function useDraftEditor(initial: JournalEntry | undefined, onCreated: (id: string) => void) {
-  const [fields, setFields] = useState<DraftFields>(() => initial ? fieldsFromEntry(initial) : EMPTY_FIELDS);
+
+export function useDraftEditor(
+  initial: JournalEntry | undefined,
+  onCreated: (id: string) => void,
+) {
+  const [fields, setFields] = useState<DraftFields>(() =>
+    initial ? fieldsFromEntry(initial) : EMPTY_FIELDS
+  );
   const [saveState, setSaveState] = useState<SaveState>({ kind: 'idle' });
+  const [entryState, setEntryState] = useState<JournalEntry | undefined>(initial);
+  const [lifecycleBusy, setLifecycleBusy] = useState(false);
   const [saver] = useState(() => new DraftSaver(initial, setSaveState, onCreated));
   const latest = useRef(fields);
 
   useEffect(() => () => saver.dispose(), [saver]);
+
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
       if (saver.hasUnsavedChanges()) event.preventDefault();
@@ -207,6 +246,30 @@ export function useDraftEditor(initial: JournalEntry | undefined, onCreated: (id
     saver.edit(next);
   }, [saver]);
 
-  const saveNow = useCallback(() => saver.flush(), [saver]);
-  return { fields, update, saveState, saveNow };
+  const saveNow = useCallback(async () => {
+    await saver.flush();
+  }, [saver]);
+
+  const changeLifecycle = useCallback(async (
+    action: 'publish' | 'unpublish',
+  ) => {
+    setLifecycleBusy(true);
+    try {
+      const updated = await saver.changeLifecycle(action);
+      setEntryState(updated);
+      return updated;
+    } finally {
+      setLifecycleBusy(false);
+    }
+  }, [saver]);
+
+  return {
+    fields,
+    update,
+    saveState,
+    saveNow,
+    entryState,
+    lifecycleBusy,
+    changeLifecycle,
+  };
 }
