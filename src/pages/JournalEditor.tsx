@@ -1,12 +1,12 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
 import { ApiError } from '../services/apiClient';
 import { LoadError, LoadingNote } from '../components/AsyncStatus';
 import JournalEmptyState from '../components/JournalEmptyState';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { useDraftEditor, type SaveState } from '../hooks/useDraftEditor';
-import { getEntry } from '../services/journalApi';
-import type { EntryType, JournalEntry } from '../utils/types/journal.types';
+import { deleteEntryMedia, getEntry, uploadEntryMedia } from '../services/journalApi';
+import type { EntryType, JournalEntry, JournalMedia, MediaKind } from '../utils/types/journal.types';
 import { ENTRY_TYPES, VISIBILITIES } from '../utils/types/journal.types';
 import { ENTRY_TYPE_LABELS, VISIBILITY_LABELS, countWords } from '../utils/format';
 import { journalPaths } from '../utils/paths';
@@ -17,7 +17,7 @@ const statusLabel = (state: SaveState): string => {
   switch (state.kind) {
     case 'idle': return '';
     case 'unsaved': return 'Unsaved changes';
-    case 'saving': return 'Saving…';
+    case 'saving': return 'SavingÃ¢â‚¬Â¦';
     case 'saved': return 'Saved ' + timeFormatter.format(state.at);
     case 'error': return state.message;
     case 'conflict': return 'This entry was changed elsewhere.';
@@ -26,12 +26,22 @@ const statusLabel = (state: SaveState): string => {
 
 
 const EditorSurface = ({ entry }: { entry?: JournalEntry }) => {
+  const entryIdRef = useRef<string | null>(entry?.id ?? null);
+
   const { fields, update, saveState, saveNow, entryState, lifecycleBusy, changeLifecycle } =
     useDraftEditor(entry, (id) => {
+      entryIdRef.current = id;
       window.history.replaceState(window.history.state, '', journalPaths.editEntry(id));
     });
 
   const [lifecycleError, setLifecycleError] = useState<string | null>(null);
+  const [media, setMedia] = useState<JournalMedia[]>(entry?.media ?? []);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+  const [uploadingKind, setUploadingKind] = useState<MediaKind | null>(null);
+  const [deletingMediaId, setDeletingMediaId] = useState<string | null>(null);
+
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const audioInputRef = useRef<HTMLInputElement>(null);
 
   const words = countWords(fields.content);
   const failed = saveState.kind === 'error';
@@ -49,6 +59,67 @@ const EditorSurface = ({ entry }: { entry?: JournalEntry }) => {
       setLifecycleError(
         error instanceof Error ? error.message : 'The publishing action failed.',
       );
+    }
+  };
+
+  const handleUpload = async (kind: MediaKind, file: File) => {
+    setMediaError(null);
+
+    const maxSize = kind === 'IMAGE'
+      ? 10 * 1024 * 1024
+      : 25 * 1024 * 1024;
+
+    if (file.size === 0) {
+      setMediaError('The selected file is empty.');
+      return;
+    }
+
+    if (file.size > maxSize) {
+      setMediaError(
+        kind === 'IMAGE'
+          ? 'Images must be 10 MB or smaller.'
+          : 'Audio files must be 25 MB or smaller.',
+      );
+      return;
+    }
+
+    setUploadingKind(kind);
+
+    try {
+      const entryId = await saveNow();
+
+      if (!entryId) {
+        throw new Error(
+          'Save the entry title or content successfully before attaching media.',
+        );
+      }
+
+      entryIdRef.current = entryId;
+
+      const uploaded = await uploadEntryMedia(entryId, kind, file);
+      setMedia((current) => [...current, uploaded]);
+    } catch (error) {
+      setMediaError(
+        error instanceof Error ? error.message : 'Media upload failed.',
+      );
+    } finally {
+      setUploadingKind(null);
+    }
+  };
+
+  const handleDeleteMedia = async (mediaId: string) => {
+    setMediaError(null);
+    setDeletingMediaId(mediaId);
+
+    try {
+      await deleteEntryMedia(mediaId);
+      setMedia((current) => current.filter((item) => item.id !== mediaId));
+    } catch (error) {
+      setMediaError(
+        error instanceof Error ? error.message : 'Media deletion failed.',
+      );
+    } finally {
+      setDeletingMediaId(null);
     }
   };
 
@@ -209,19 +280,102 @@ const EditorSurface = ({ entry }: { entry?: JournalEntry }) => {
 
         <div>
           <p className="mb-2 text-(color:--fr-muted)">Attachments</p>
+
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept="image/jpeg,image/png,image/gif,image/webp"
+            className="sr-only"
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              if (file) void handleUpload('IMAGE', file);
+              event.currentTarget.value = '';
+            }}
+          />
+          <input
+            ref={audioInputRef}
+            type="file"
+            accept="audio/mpeg,audio/wav,audio/ogg,audio/webm,audio/mp4,.mp3,.wav,.ogg,.webm,.m4a"
+            className="sr-only"
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              if (file) void handleUpload('AUDIO', file);
+              event.currentTarget.value = '';
+            }}
+          />
+
           <div className="flex flex-wrap gap-3">
-            <button type="button" disabled
-              className="rounded-md border border-(--fr-rule) px-3 py-1.5 opacity-60">
+            <button
+              type="button"
+              onClick={() => imageInputRef.current?.click()}
+              disabled={uploadingKind !== null || deletingMediaId !== null || busy || conflict || lifecycleBusy}
+              className="rounded-md border border-(--fr-rule) px-3 py-1.5 hover:bg-(--fr-wash) disabled:opacity-60"
+            >
               Add photo
             </button>
-            <button type="button" disabled
-              className="rounded-md border border-(--fr-rule) px-3 py-1.5 opacity-60">
+            <button
+              type="button"
+              onClick={() => audioInputRef.current?.click()}
+              disabled={uploadingKind !== null || deletingMediaId !== null || busy || conflict || lifecycleBusy}
+              className="rounded-md border border-(--fr-rule) px-3 py-1.5 hover:bg-(--fr-wash) disabled:opacity-60"
+            >
               Add audio recording
             </button>
           </div>
-          <p className="mt-2 text-(color:--fr-muted)">
-            Attachments are not available yet.
+
+          <p className="mt-2 text-sm text-(color:--fr-muted)">
+            Images up to 10 MB. Audio up to 25 MB.
           </p>
+
+          {uploadingKind && (
+            <p role="status" className="mt-3 text-sm text-(color:--fr-muted)">
+              Uploading {uploadingKind === 'IMAGE' ? 'image' : 'audio'}...
+            </p>
+          )}
+
+          {mediaError && (
+            <p role="alert" className="mt-3 text-sm text-red-700">
+              {mediaError}
+            </p>
+          )}
+
+          {media.length > 0 && (
+            <ul className="mt-4 grid gap-4">
+              {media.map((item) => (
+                <li key={item.id} className="flex flex-wrap items-start gap-3 rounded-md border border-(--fr-rule) p-3">
+                  {item.kind === 'IMAGE' ? (
+                    <div className="min-w-0 flex-1">
+                      <img
+                        src={item.url}
+                        alt={item.alt ?? ''}
+                        className="h-28 max-w-full rounded-md object-cover"
+                      />
+                      {item.caption && (
+                        <p className="mt-2 text-sm text-(color:--fr-muted)">{item.caption}</p>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="min-w-0 flex-1">
+                      <audio controls preload="metadata" src={item.url} className="w-full">
+                        Your browser does not support audio playback.
+                      </audio>
+                      {item.caption && (
+                        <p className="mt-2 text-sm text-(color:--fr-muted)">{item.caption}</p>
+                      )}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteMedia(item.id)}
+                    disabled={deletingMediaId !== null || uploadingKind !== null}
+                    className="text-sm text-(color:--fr-accent) underline disabled:opacity-60"
+                  >
+                    {deletingMediaId === item.id ? 'Removing...' : 'Remove'}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       </div>
     </details>
@@ -235,7 +389,7 @@ const JournalEditor = () => {
   const load = useCallback(() => id ? getEntry(id) : Promise.resolve(undefined), [id]);
   const { loading, data: entry, error, reload } = useAsyncData(load);
 
-  if (loading) return <LoadingNote label="Opening entry…" />;
+  if (loading) return <LoadingNote label="Opening entryÃ¢â‚¬Â¦" />;
   if (error instanceof ApiError && (error.status === 404 || error.status === 400)) {
     return <JournalEmptyState heading="h1" title="Entry not found"
       description="There is no entry with that id." action={{ to: journalPaths.archive, label: 'Open the archive' }} />;

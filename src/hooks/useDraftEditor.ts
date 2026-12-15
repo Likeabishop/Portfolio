@@ -91,10 +91,12 @@ class DraftSaver {
     this.schedule(AUTOSAVE_DELAY_MS);
   }
 
-  async flush(): Promise<void> {
+  async flush(): Promise<string | null> {
     this.clearTimer();
     if (this.inFlight) await this.inFlight;
     if (this.hasUnsavedChanges()) await this.save();
+
+    return !this.stopped && !this.hasUnsavedChanges() ? this.id : null;
   }
 
   hasUnsavedChanges(): boolean {
@@ -246,8 +248,8 @@ export function useDraftEditor(
     saver.edit(next);
   }, [saver]);
 
-  const saveNow = useCallback(async () => {
-    await saver.flush();
+  const saveNow = useCallback(async (): Promise<string | null> => {
+    return await saver.flush();
   }, [saver]);
 
   const changeLifecycle = useCallback(async (

@@ -4,6 +4,8 @@ import type {
   EntryType,
   JournalEntry,
   JournalEntrySummary,
+  JournalMedia,
+  MediaKind,
 } from '../utils/types/journal.types';
 import { apiRequest } from './apiClient';
 import { authStore } from './authStore';
@@ -94,6 +96,45 @@ export function unpublishEntry(id: string, version: number): Promise<JournalEntr
     {
       method: 'POST',
       body: { version },
+      signOutOn401: false,
+    },
+  );
+}
+
+/**
+ * Journal media management.
+ * These endpoints require the author's JWT.
+ */
+export async function uploadEntryMedia(
+  entryId: string,
+  kind: MediaKind,
+  file: File,
+  alt?: string,
+  caption?: string,
+): Promise<JournalMedia> {
+  const formData = new FormData();
+
+  formData.append('kind', kind);
+  formData.append('file', file);
+
+  if (alt?.trim()) formData.append('alt', alt.trim());
+  if (caption?.trim()) formData.append('caption', caption.trim());
+
+  return apiRequest<JournalMedia>(
+    '/api/manage/entries/' + encodeURIComponent(entryId) + '/media',
+    {
+      method: 'POST',
+      body: formData,
+      signOutOn401: false,
+    },
+  );
+}
+
+export function deleteEntryMedia(mediaId: string): Promise<void> {
+  return apiRequest<void>(
+    '/api/manage/media/' + encodeURIComponent(mediaId),
+    {
+      method: 'DELETE',
       signOutOn401: false,
     },
   );

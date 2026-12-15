@@ -18,10 +18,13 @@ export interface JournalMedia {
   id: string;
   kind: MediaKind;
   url: string;
-  alt?: string;
-  caption?: string;
-  durationSeconds?: number;
-  isFeatured?: boolean;
+  format: string;
+  fileSizeBytes: number;
+  alt: string | null;
+  caption: string | null;
+  durationSeconds: number | null;
+  featured: boolean;
+  createdAt: string;
 }
 
 export interface JournalEntry {
