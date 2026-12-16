@@ -19,6 +19,21 @@ const JournalEntryCard = ({ entry }: { entry: JournalEntrySummary }) => {
         <span className="italic">{ENTRY_TYPE_LABELS[entry.entryType]}</span>
         <time dateTime={entry.publishedAt}>{formatDate(entry.publishedAt)}</time>
       </p>
+      {entry.tags.length > 0 && (
+  <ul
+    aria-label="Entry topics"
+    className="mt-4 flex flex-wrap gap-2"
+  >
+    {entry.tags.map((tag) => (
+      <li
+        key={tag}
+        className="rounded-full border border-(--fr-rule) px-2.5 py-1 text-xs text-(color:--fr-muted)"
+      >
+        {tag}
+      </li>
+    ))}
+  </ul>
+)}
     </article>
   );
 };

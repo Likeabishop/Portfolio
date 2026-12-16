@@ -11,7 +11,7 @@ export type Visibility = (typeof VISIBILITIES)[number];
 export const ENTRY_STATUSES = ['DRAFT', 'PUBLISHED'] as const;
 export type EntryStatus = (typeof ENTRY_STATUSES)[number];
 
-export const MEDIA_KINDS = ['IMAGE', 'AUDIO'] as const;
+export const MEDIA_KINDS = ['IMAGE', 'VIDEO'] as const;
 export type MediaKind = (typeof MEDIA_KINDS)[number];
 
 export interface JournalMedia {
@@ -53,8 +53,18 @@ export type PublishedJournalEntry = JournalEntry & {
 
 export type JournalEntrySummary = Pick<
   JournalEntry,
-  'id' | 'title' | 'slug' | 'excerpt' | 'entryType' | 'visibility' | 'status' |
-  'createdAt' | 'updatedAt' | 'publishedAt' | 'version'
+  | 'id'
+  | 'title'
+  | 'slug'
+  | 'excerpt'
+  | 'entryType'
+  | 'visibility'
+  | 'status'
+  | 'createdAt'
+  | 'updatedAt'
+  | 'publishedAt'
+  | 'version'
+  | 'tags'
 >;
 
 export interface EntryInput {

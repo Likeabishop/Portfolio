@@ -42,8 +42,8 @@ const ArticleLayout = ({ entry }: { entry: JournalEntry }) => {
     (media) => media.kind === 'IMAGE' && media.id !== featured?.id,
   );
 
-  const audioMedia = entry.media.filter(
-    (media) => media.kind === 'AUDIO',
+  const videoMedia = entry.media.filter(
+    (media) => media.kind === 'VIDEO',
   );
 
   return (
@@ -88,21 +88,22 @@ const ArticleLayout = ({ entry }: { entry: JournalEntry }) => {
         </section>
       )}
 
-      {audioMedia.length > 0 && (
-        <section className="mt-12 max-w-[38rem]" aria-label="Audio recordings">
-          <h2 className="fr-serif text-2xl">Listen</h2>
+      {videoMedia.length > 0 && (
+        <section className="mt-12 max-w-[38rem]" aria-label="Videos">
+          <h2 className="fr-serif text-2xl">Watch</h2>
 
           <div className="mt-5 space-y-6">
-            {audioMedia.map((media) => (
+            {videoMedia.map((media) => (
               <figure key={media.id}>
-                <audio
+                <video
                   controls
                   preload="metadata"
+                  playsInline
                   src={media.url}
-                  className="w-full"
+                  className="w-full rounded-sm"
                 >
-                  Your browser does not support audio playback.
-                </audio>
+                  Your browser does not support video playback.
+                </video>
 
                 {media.caption && (
                   <figcaption className="mt-2 text-sm text-(color:--fr-muted)">
@@ -116,10 +117,20 @@ const ArticleLayout = ({ entry }: { entry: JournalEntry }) => {
       )}
 
       {entry.tags.length > 0 && (
-        <p className="mt-10 text-sm text-(color:--fr-muted)">
-          <span className="sr-only">Tags: </span>
-          {entry.tags.join(', ')}
-        </p>
+        <nav className="mt-10" aria-label="Entry topics">
+          <ul className="flex flex-wrap gap-2">
+            {entry.tags.map((tag) => (
+              <li key={tag}>
+                <Link
+                  to={`${journalPaths.home}?tag=${encodeURIComponent(tag)}`}
+                  className="rounded-full border border-(--fr-rule) px-3 py-1.5 text-sm text-(color:--fr-muted) transition-colors hover:border-(--fr-ink) hover:text-(color:--fr-ink)"
+                >
+                  {tag}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </nav>
       )}
 
       <footer className="mt-16 border-t border-(--fr-rule) pt-6">

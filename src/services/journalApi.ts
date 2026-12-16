@@ -61,8 +61,29 @@ export const updateEntry = (id: string, input: EntryInput, version: number): Pro
  * These endpoints do not require authentication.
  */
 
-export function listPublicEntries(): Promise<JournalEntrySummary[]> {
-  return apiRequest<JournalEntrySummary[]>('/api/public/entries', {
+export interface PublicEntryFilters {
+  q?: string;
+  tag?: string;
+}
+
+export function listPublicEntries(
+  filters: PublicEntryFilters = {},
+): Promise<JournalEntrySummary[]> {
+  const params = new URLSearchParams();
+
+  if (filters.q?.trim()) params.set('q', filters.q.trim());
+  if (filters.tag?.trim()) params.set('tag', filters.tag.trim());
+
+  const query = params.toString();
+
+  return apiRequest<JournalEntrySummary[]>(
+    '/api/public/entries' + (query ? '?' + query : ''),
+    { auth: false },
+  );
+}
+
+export function listPublicTags(): Promise<string[]> {
+  return apiRequest<string[]>('/api/public/tags', {
     auth: false,
   });
 }

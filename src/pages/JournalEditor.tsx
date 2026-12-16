@@ -41,7 +41,7 @@ const EditorSurface = ({ entry }: { entry?: JournalEntry }) => {
   const [deletingMediaId, setDeletingMediaId] = useState<string | null>(null);
 
   const imageInputRef = useRef<HTMLInputElement>(null);
-  const audioInputRef = useRef<HTMLInputElement>(null);
+  const videoInputRef = useRef<HTMLInputElement>(null);
 
   const words = countWords(fields.content);
   const failed = saveState.kind === 'error';
@@ -67,7 +67,7 @@ const EditorSurface = ({ entry }: { entry?: JournalEntry }) => {
 
     const maxSize = kind === 'IMAGE'
       ? 10 * 1024 * 1024
-      : 25 * 1024 * 1024;
+      : 100 * 1024 * 1024;
 
     if (file.size === 0) {
       setMediaError('The selected file is empty.');
@@ -78,7 +78,7 @@ const EditorSurface = ({ entry }: { entry?: JournalEntry }) => {
       setMediaError(
         kind === 'IMAGE'
           ? 'Images must be 10 MB or smaller.'
-          : 'Audio files must be 25 MB or smaller.',
+          : 'Videos must be 100 MB or smaller.',
       );
       return;
     }
@@ -125,8 +125,8 @@ const EditorSurface = ({ entry }: { entry?: JournalEntry }) => {
 
   const publicUrl =
     entryState?.status === 'PUBLISHED' &&
-    entryState.slug &&
-    entryState.visibility !== 'PRIVATE'
+      entryState.slug &&
+      entryState.visibility !== 'PRIVATE'
       ? journalPaths.entry(entryState.slug)
       : null;
 
@@ -293,13 +293,13 @@ const EditorSurface = ({ entry }: { entry?: JournalEntry }) => {
             }}
           />
           <input
-            ref={audioInputRef}
+            ref={videoInputRef}
             type="file"
-            accept="audio/mpeg,audio/wav,audio/ogg,audio/webm,audio/mp4,.mp3,.wav,.ogg,.webm,.m4a"
+            accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
             className="sr-only"
             onChange={(event) => {
               const file = event.currentTarget.files?.[0];
-              if (file) void handleUpload('AUDIO', file);
+              if (file) void handleUpload('VIDEO', file);
               event.currentTarget.value = '';
             }}
           />
@@ -315,21 +315,21 @@ const EditorSurface = ({ entry }: { entry?: JournalEntry }) => {
             </button>
             <button
               type="button"
-              onClick={() => audioInputRef.current?.click()}
+              onClick={() => videoInputRef.current?.click()}
               disabled={uploadingKind !== null || deletingMediaId !== null || busy || conflict || lifecycleBusy}
               className="rounded-md border border-(--fr-rule) px-3 py-1.5 hover:bg-(--fr-wash) disabled:opacity-60"
             >
-              Add audio recording
+              Add video
             </button>
           </div>
 
           <p className="mt-2 text-sm text-(color:--fr-muted)">
-            Images up to 10 MB. Audio up to 25 MB.
+            Images up to 10 MB. Videos up to 100 MB.
           </p>
 
           {uploadingKind && (
             <p role="status" className="mt-3 text-sm text-(color:--fr-muted)">
-              Uploading {uploadingKind === 'IMAGE' ? 'image' : 'audio'}...
+              Uploading {uploadingKind === 'IMAGE' ? 'image' : 'video'}...
             </p>
           )}
 
@@ -356,9 +356,15 @@ const EditorSurface = ({ entry }: { entry?: JournalEntry }) => {
                     </div>
                   ) : (
                     <div className="min-w-0 flex-1">
-                      <audio controls preload="metadata" src={item.url} className="w-full">
-                        Your browser does not support audio playback.
-                      </audio>
+                      <video
+                        controls
+                        preload="metadata"
+                        playsInline
+                        src={item.url}
+                        className="w-full max-w-md rounded-md"
+                      >
+                        Your browser does not support video playback.
+                      </video>
                       {item.caption && (
                         <p className="mt-2 text-sm text-(color:--fr-muted)">{item.caption}</p>
                       )}

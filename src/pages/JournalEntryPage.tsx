@@ -67,7 +67,13 @@ const JournalEntryPage = () => {
       <JournalMeta
         title={entryTitle(entry)}
         description={entry.excerpt}
+        type="article"
         noindex={entry.visibility === 'UNLISTED'}
+        publishedAt={entry.publishedAt}
+        updatedAt={entry.updatedAt}
+        image={entry.media.find(
+          (media) => media.kind === 'IMAGE' && media.featured,
+        )?.url}
       />
       <ArticleLayout entry={entry} />
     </>
