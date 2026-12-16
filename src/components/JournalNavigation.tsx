@@ -32,12 +32,13 @@ const JournalNavigation = ({ area }: JournalNavigationProps) => (
         </>
       ) : (
         <>
-          {/* Development shortcut only. The workspace is not linked from production builds. */}
-          {import.meta.env.DEV && (
-            <Link to={journalPaths.manage} className="fr-link py-2 text-(color:--fr-muted)">
-              Write
-            </Link>
-          )}
+          <Link
+            to={journalPaths.login}
+            state={{ from: journalPaths.newEntry }}
+            className="fr-link py-2 text-(color:--fr-muted)"
+          >
+            Write
+          </Link>
           <Link to="/" className="fr-link py-2 text-(color:--fr-muted)">
             Portfolio
           </Link>
