@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError } from '../services/apiClient';
 import { createEntry, publishEntry, unpublishEntry, updateEntry } from '../services/journalApi';
-import type { EntryInput, EntryType, JournalEntry, Visibility } from '../utils/types/journal.types';
+import type { EntryInput, EntryType, ExpressionFormat, JournalEntry, Visibility } from '../utils/types/journal.types';
 
 export interface DraftFields {
   title: string;
   content: string;
   entryType: EntryType;
+  expressionFormat: ExpressionFormat;
   visibility: Visibility;
   tags: string;
 }
@@ -27,6 +28,7 @@ const EMPTY_FIELDS: DraftFields = {
   title: '',
   content: '',
   entryType: 'REFLECTION',
+  expressionFormat: 'WRITTEN',
   visibility: 'PRIVATE',
   tags: '',
 };
@@ -35,6 +37,7 @@ export const fieldsFromEntry = (entry: JournalEntry): DraftFields => ({
   title: entry.title ?? '',
   content: entry.content,
   entryType: entry.entryType,
+  expressionFormat: entry.expressionFormat ?? 'WRITTEN',
   visibility: entry.visibility,
   tags: entry.tags.join(', '),
 });
@@ -46,6 +49,7 @@ const toInput = (fields: DraftFields): EntryInput => ({
   title: fields.title.trim() ? fields.title : null,
   content: fields.content,
   entryType: fields.entryType,
+  expressionFormat: fields.expressionFormat,
   visibility: fields.visibility,
   tags: parseTags(fields.tags),
 });
