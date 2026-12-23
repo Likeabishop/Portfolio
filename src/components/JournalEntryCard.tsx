@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { ENTRY_TYPE_LABELS, entryTitle, formatDate } from '../utils/format';
+import { ENTRY_TYPE_LABELS, EXPRESSION_FORMAT_LABELS, entryTitle, formatDate } from '../utils/format';
 import { journalPaths } from '../utils/paths';
 import type { JournalEntrySummary } from '../utils/types/journal.types';
 
@@ -17,6 +17,7 @@ const JournalEntryCard = ({ entry }: { entry: JournalEntrySummary }) => {
       <p className="mt-2 max-w-prose leading-relaxed text-(color:--fr-muted)">{entry.excerpt}</p>
       <p className="mt-3 flex flex-wrap gap-x-4 text-sm text-(color:--fr-muted)">
         <span className="italic">{ENTRY_TYPE_LABELS[entry.entryType]}</span>
+        <span>{EXPRESSION_FORMAT_LABELS[entry.expressionFormat ?? 'WRITTEN'].label}</span>
         <time dateTime={entry.publishedAt}>{formatDate(entry.publishedAt)}</time>
       </p>
       {entry.tags.length > 0 && (
