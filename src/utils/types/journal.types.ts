@@ -62,6 +62,7 @@ export type JournalEntrySummary = Pick<
   | 'slug'
   | 'excerpt'
   | 'entryType'
+  | 'expressionFormat'
   | 'visibility'
   | 'status'
   | 'createdAt'
@@ -75,6 +76,7 @@ export interface EntryInput {
   title: string | null;
   content: string;
   entryType: EntryType;
+  expressionFormat: ExpressionFormat;
   visibility: Visibility;
   tags: string[];
 }
