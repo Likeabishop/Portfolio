@@ -6,11 +6,12 @@ import JournalEmptyState from '../components/JournalEmptyState';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { useDraftEditor, type SaveState } from '../hooks/useDraftEditor';
 import { deleteEntryMedia, getEntry, uploadEntryMedia } from '../services/journalApi';
-import type { EntryType, JournalEntry, JournalMedia, MediaKind } from '../utils/types/journal.types';
-import { ENTRY_TYPES, VISIBILITIES } from '../utils/types/journal.types';
-import { ENTRY_TYPE_LABELS, VISIBILITY_LABELS, countWords } from '../utils/format';
+import type { EntryType, ExpressionFormat, JournalEntry, JournalMedia, MediaKind } from '../utils/types/journal.types';
+import { ENTRY_TYPES, EXPRESSION_FORMATS, VISIBILITIES } from '../utils/types/journal.types';
+import { ENTRY_TYPE_LABELS, EXPRESSION_FORMAT_LABELS, VISIBILITY_LABELS, countWords } from '../utils/format';
 import { journalPaths } from '../utils/paths';
 
+const isExpressionFormat = (value: string): value is ExpressionFormat => (EXPRESSION_FORMATS as readonly string[]).includes(value);
 const isEntryType = (value: string): value is EntryType => (ENTRY_TYPES as readonly string[]).includes(value);
 const timeFormatter = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit' });
 const statusLabel = (state: SaveState): string => {
@@ -244,6 +245,28 @@ const EditorSurface = ({ entry }: { entry?: JournalEntry }) => {
               </option>
             ))}
           </select>
+        </div>
+
+        <div>
+          <label htmlFor="expression-format" className="mb-2 block text-(color:--fr-muted)">
+            Expression format
+          </label>
+          <select id="expression-format" className="fr-field sm:w-64"
+            value={fields.expressionFormat}
+            onChange={(event) => {
+              if (isExpressionFormat(event.target.value)) {
+                update({ expressionFormat: event.target.value });
+              }
+            }}>
+            {EXPRESSION_FORMATS.map((format) => (
+              <option key={format} value={format}>
+                {EXPRESSION_FORMAT_LABELS[format].label}
+              </option>
+            ))}
+          </select>
+          <p className="mt-2 max-w-prose text-(color:--fr-muted)">
+            {EXPRESSION_FORMAT_LABELS[fields.expressionFormat].hint}
+          </p>
         </div>
 
         <fieldset>
