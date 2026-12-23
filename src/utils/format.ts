@@ -1,4 +1,4 @@
-import type { EntryType, JournalEntry, Visibility } from "./types/journal.types";
+import type { EntryType, ExpressionFormat, JournalEntry, Visibility } from "./types/journal.types";
 
 
 const dateFormatter = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
@@ -13,6 +13,13 @@ export const ENTRY_TYPE_LABELS: Record<EntryType, string> = {
   IDEA: 'Idea',
   EXPERIENCE: 'Experience',
   ESSAY: 'Essay',
+};
+
+export const EXPRESSION_FORMAT_LABELS: Record<ExpressionFormat, { label: string; hint: string }> = {
+  WRITTEN: { label: 'Written', hint: 'Express it through words and prose.' },
+  SPOKEN: { label: 'Spoken', hint: 'Express it through your voice, such as a spoken reflection or video.' },
+  VISUAL: { label: 'Visual', hint: 'Express it primarily through images or other visual media.' },
+  MULTIMEDIA: { label: 'Multimedia', hint: 'Combine writing, speech and visual media.' },
 };
 
 export const VISIBILITY_LABELS: Record<Visibility, { label: string; hint: string }> = {

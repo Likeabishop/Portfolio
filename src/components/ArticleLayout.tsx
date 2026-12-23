@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import {
   ENTRY_TYPE_LABELS,
+  EXPRESSION_FORMAT_LABELS,
   entryTitle,
   formatDate,
   readingTimeMinutes,
@@ -57,12 +58,13 @@ const ArticleLayout = ({ entry }: { entry: JournalEntry }) => {
 
         <p className="mt-5 flex flex-wrap gap-x-4 gap-y-1 text-sm text-(color:--fr-muted)">
           <span className="italic">{ENTRY_TYPE_LABELS[entry.entryType]}</span>
+          <span>{EXPRESSION_FORMAT_LABELS[entry.expressionFormat ?? 'WRITTEN'].label}</span>
           {entry.publishedAt && (
             <time dateTime={entry.publishedAt}>
               {formatDate(entry.publishedAt)}
             </time>
           )}
-          <span>{readingTimeMinutes(entry.content)} min read</span>
+          {entry.content.trim() && <span>{readingTimeMinutes(entry.content)} min read</span>}
         </p>
       </header>
 
