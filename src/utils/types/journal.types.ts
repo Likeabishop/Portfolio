@@ -5,6 +5,9 @@
 export const ENTRY_TYPES = ['REFLECTION', 'OBSERVATION', 'IDEA', 'EXPERIENCE', 'ESSAY'] as const;
 export type EntryType = (typeof ENTRY_TYPES)[number];
 
+export const EXPRESSION_FORMATS = ['WRITTEN', 'SPOKEN', 'VISUAL', 'MULTIMEDIA'] as const;
+export type ExpressionFormat = (typeof EXPRESSION_FORMATS)[number];
+
 export const VISIBILITIES = ['PRIVATE', 'UNLISTED', 'PUBLIC'] as const;
 export type Visibility = (typeof VISIBILITIES)[number];
 
@@ -34,6 +37,7 @@ export interface JournalEntry {
   content: string;
   excerpt: string;
   entryType: EntryType;
+  expressionFormat: ExpressionFormat;
   visibility: Visibility;
   status: EntryStatus;
   createdAt: string;
